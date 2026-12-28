@@ -162,6 +162,11 @@ export function triggerFinishShowcase(winnerSlot = 0, exec = false, returnToMatc
     pl.penguinTimer = 0;
     pl.penguinStun = 0;
     pl.respawnTimer = 0;
+    pl.x = Math.max(-14, Math.min(14, pl.x));
+    pl.y = Math.max(0, Math.min(6, pl.y));
+    pl.vy = 0;
+    pl.kbVx = 0;
+    if (pl.action === 'laserBeam' || pl.action === 'knockback') pl.action = 'idle';
   }
 
   if (exec && pWin.charId === 'ritual') {

@@ -1,4 +1,4 @@
-// ===== 键盘与鼠标交互监听中心：选人 6x2 导航、模式/空投开关、训练场快捷键与战斗按键 =====
+// ===== 键盘与鼠标交互监听中心：选人 6x2 导航、3 大模式按钮、训练场快捷键与战斗按键 =====
 import { W, H, CONTROL_CODES, selectMoves } from '../config/constants.js';
 import { ROSTER, rosterSlot } from '../config/roster.js';
 import { state, keys, justPressed } from './state.js';
@@ -18,7 +18,7 @@ const selectRepeat = [null, null];
 
 function shiftSelection([slot, dx, dy]) {
   if (state.selectReady[slot]) return;
-  const count = ROSTER.length; // 12 位角色，6x2 布局
+  const count = ROSTER.length;
   let idx = state.selectIndex[slot];
   if (dy !== 0 && count >= 12) {
     idx = (idx + 6) % 12;
@@ -72,11 +72,6 @@ export function initInputListeners() {
       }
       if (e.code === 'KeyT') {
         startTrainingFromSelect();
-        return;
-      }
-      if (e.code === 'KeyC') {
-        state.cratesEnabled = !state.cratesEnabled;
-        sfx.uiTick();
         return;
       }
 
@@ -168,28 +163,22 @@ export function initInputListeners() {
     const x = ((e.clientX - rect.left) * W) / rect.width;
     const y = ((e.clientY - rect.top) * H) / rect.height;
 
-    // 底部 4 个对称功能按钮 (y: 598..658)
+    // 底部 3 个居中对称核心按钮 (y: 598..658)
     if (y >= 598 && y <= 658) {
-      if (x >= 266 && x <= 446) {
+      if (x >= 344 && x <= 534) {
         startMatchFromSelect(false);
         return;
       }
-      if (x >= 458 && x <= 638) {
+      if (x >= 545 && x <= 735) {
         startMatchFromSelect(true);
         return;
       }
-      if (x >= 650 && x <= 830) {
+      if (x >= 746 && x <= 936) {
         startTrainingFromSelect();
-        return;
-      }
-      if (x >= 842 && x <= 1014) {
-        state.cratesEnabled = !state.cratesEnabled;
-        sfx.uiTick();
         return;
       }
     }
 
-    // 点击左右大立绘切换鼠标选人槽位 P1 / P2
     if (x < 416 && y > 130 && y < 560) {
       state.mouseSlot = 0;
       sfx.uiTick();
@@ -201,7 +190,6 @@ export function initInputListeners() {
       return;
     }
 
-    // 点击中间 6x2 角色卡牌
     ROSTER.forEach((_, i) => {
       const slot = rosterSlot(i);
       if (Math.abs(x - slot.x) < 36 && Math.abs(y - slot.y) < 85) {

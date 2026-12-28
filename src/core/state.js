@@ -1,4 +1,4 @@
-// ===== 全局对局状态、玩家标准化模型与特效队列中心 =====
+// ===== 全局对局状态、暴走/超级疯狗阶段查询、玩家标准化模型与特效队列中心 =====
 import {
   W,
   H,
@@ -6,6 +6,8 @@ import {
   PLATFORM_Y,
   FIRST_WEAR,
   DEFAULT_LIVES,
+  BERSERK_TIME,
+  MAD_DOG_TIME,
   MAX_JUMPS,
   PRIME_JET_MAX,
   PHASE_NORMAL,
@@ -24,7 +26,6 @@ export const justPressed = new Set();
 export const state = {
   rush: false,
   training: false,
-  cratesEnabled: true,
   phase: 'select',
   world: 0,
   introTime: 0,
@@ -45,8 +46,21 @@ export const state = {
   roundStarted: 0,
   nextWear: FIRST_WEAR,
   koOutroTimer: 0,
-  crateTimer: 9.0,
+  crateTimer: 5.5,
+
+  // 1分钟暴走状态 & 90秒超级疯狗模式运行态
+  berserkShown: false,
+  madDogShown: false,
+  madDogWin: false,
+  bannerTimer: 0,
+  bannerText: '',
+  bannerColor: '#ff4d36',
+
+  // 三图轻量动态机关状态
   updraftActive: false,
+  blizzardDir: 0,
+  eclipseActive: false,
+  eruptionTimer: 8.5,
 
   players: [],
   tiles: [],
@@ -54,8 +68,13 @@ export const state = {
   rubble: [],
   orbs: [],
   movingPlatforms: [],
+
+  // 常驻神装空投及弹道队列
+  crateBeacons: [],
   crates: [],
   projectiles: [],
+  bullets: [],
+  airstrikeBombs: [],
   stickyBombs: [],
 
   callouts: [],
@@ -74,9 +93,26 @@ export const bombRules = () => (state.rush ? BOMB_RULES.rush : BOMB_RULES.classi
 export const roundFighter = slot =>
   state.rush ? ROSTER.find(c => c.id === 'bomb') : ROSTER[state.selectIndex[slot]];
 
-// 血月地图：1.5倍击退增长与 1.5倍冷却加速（适配 3命制快节奏平衡）
-export const hitGain = n => (state.world === 2 ? Math.round(n * 1.5) : n);
-export const cooldownRate = () => (state.world === 2 ? 1.5 : 1);
+// 满 1 分钟（60s~90s）为【暴走状态】；满 1分30秒（>=90s）为【超级疯狗模式】
+export const isBerserk = () =>
+  !state.training && !state.rush && state.elapsed >= BERSERK_TIME && state.elapsed < MAD_DOG_TIME;
+export const isMadDog = () =>
+  !state.training && !state.rush && state.elapsed >= MAD_DOG_TIME;
+
+// 受击百分比增长与冷却速率随血月 / 暴走 / 超级疯狗阶梯狂暴放大
+export const hitGain = n => {
+  let mult = state.world === 2 ? 1.25 : 1;
+  if (isMadDog()) mult *= 1.85;
+  else if (isBerserk()) mult *= 1.48;
+  return Math.round(n * mult);
+};
+
+export const cooldownRate = () => {
+  let rate = state.world === 2 ? 1.35 : 1;
+  if (isMadDog()) rate *= 2.0;
+  else if (isBerserk()) rate *= 1.65;
+  return rate;
+};
 
 export const skillOf = p => p.borrowed || p.charId;
 export const canSteal = target => !['win'].includes(target.action) && target.respawnTimer <= 0;
@@ -138,32 +174,33 @@ export function addBlastRing(ring) {
 
 export function spawnSmoke(gx, gy, count = 3, opts = {}) {
   const sx = gridToScreenX(gx);
-  const sy = gridToScreenY(gy) + (opts.offsetY ?? -28);
+  const sy = gridToScreenY(gy) + (opts.offsetY ?? -36);
   for (let i = 0; i < count; i++) {
-    const angle = (opts.angle ?? Math.random() * Math.PI * 2) + (Math.random() - 0.5) * (opts.spread ?? Math.PI * 2);
+    const ang = opts.angle != null
+      ? opts.angle + (Math.random() - 0.5) * (opts.spread ?? 0.8)
+      : Math.random() * Math.PI * 2;
     const spd = (opts.speed ?? 48) * (0.45 + Math.random() * 0.85);
     const dur = (opts.duration ?? 0.36) * (0.8 + Math.random() * 0.4);
     state.smokePuffs.push({
-      x: sx + (Math.random() - 0.5) * (opts.jitter ?? 14),
-      y: sy + (Math.random() - 0.5) * (opts.jitter ?? 14),
-      vx: Math.cos(angle) * spd,
-      vy: Math.sin(angle) * spd - (opts.rise ?? 18),
-      size: (opts.size ?? 12) * (0.7 + Math.random() * 0.65),
-      grow: opts.grow ?? 26,
-      color: opts.color || '#ffffff',
+      x: sx + (Math.random() - 0.5) * 14,
+      y: sy + (Math.random() - 0.5) * 14,
+      vx: Math.cos(ang) * spd,
+      vy: Math.sin(ang) * spd,
+      size: (opts.size ?? 11) * (0.75 + Math.random() * 0.55),
+      grow: opts.grow ?? 20,
+      color: opts.color ?? '#ffffff',
       alpha: opts.alpha ?? 0.72,
       timer: dur,
       duration: dur,
-      streak: !!opts.streak,
     });
   }
 }
 
 export function spawnKOBlast(victim, exitSide) {
   const vp = worldToViewport(victim.x, victim.y);
-  let bx = Math.max(24, Math.min(W - 24, vp.x));
-  let by = Math.max(36, Math.min(H - 24, vp.y));
-  let angle = -Math.PI / 2;
+  let bx = Math.max(40, Math.min(W - 40, vp.x));
+  let by = Math.max(40, Math.min(H - 40, vp.y));
+  let angle = 0;
   if (exitSide === 'left') {
     bx = 0;
     angle = 0;
@@ -205,7 +242,6 @@ export function spawnKOBlast(victim, exitSide) {
   });
 }
 
-// 一键安全打断/重置角色所有专属技能激活态，根除漏清字段导致的无敌或锁死 Bug
 export function interruptFighterSkills(p) {
   p.truck = false;
   p.morph = 0;
@@ -249,6 +285,7 @@ export function interruptFighterSkills(p) {
   p.borrowed = null;
   p.springUntil = 0;
   p.bounceUntil = 0;
+  p.smgBurstLeft = 0;
 }
 
 export function resetPlayerForRespawn(p) {
@@ -282,7 +319,8 @@ export function resetPlayerForRespawn(p) {
   p.ritualPush = false;
   p.dropImpact = false;
 
-  p.knockbackPercent = 0;
+  // 超级疯狗模式下重生自带 100% 狂暴高压击退值，确保疯狗决战秒分生死不拖沓！
+  p.knockbackPercent = isMadDog() ? 100 : 0;
   p.pendingStackAfterKb = false;
   p.vulnerableUntil = 0;
   p.burn = 0;
@@ -292,6 +330,12 @@ export function resetPlayerForRespawn(p) {
   p.pinnedTimer = 0;
   p.pinnedEnergy = 0;
 
+  p.laserAmmo = 0;
+  p.smgTimer = 0;
+  p.smgBurstLeft = 0;
+  p.smgShotWait = 0;
+  p.hyperSpeedTimer = 0;
+  p.hyperZapCd = 0;
   p.rocketShots = 0;
   p.bootsTimer = 0;
   p.pulseShieldTimer = 0;
@@ -315,7 +359,7 @@ export function resetPlayerForRespawn(p) {
 
 export function createPlayer(slot, cfg) {
   const st = currentStage();
-  const spawn = st.spawns?.[slot] || [slot ? 12 : -12, 0];
+  const spawn = st.spawns?.[slot] || [slot ? 14 : -14, 0];
   const facing = slot === 0 ? 1 : -1;
   const jumpPhys = calcJumpPhysics(cfg.jumpHeight, cfg.jumpDuration);
 
@@ -328,7 +372,6 @@ export function createPlayer(slot, cfg) {
     skillName: cfg.skillName,
     keys: PLAYER_KEYS[slot],
 
-    // 3 命制核心属性
     lives: DEFAULT_LIVES,
     maxLives: DEFAULT_LIVES,
     lifeLostFlash: 0,
@@ -338,7 +381,6 @@ export function createPlayer(slot, cfg) {
     angelPadY: spawn[1],
     angelPadTimer: 0,
 
-    // 高速机动与自由二段跳属性
     baseMoveSpeed: state.rush ? 9.6 : cfg.moveSpeed,
     baseJumpHeight: cfg.jumpHeight,
     baseJumpDuration: cfg.jumpDuration,
@@ -362,12 +404,10 @@ export function createPlayer(slot, cfg) {
     dropThroughUntil: 0,
     dropIgnoreY: null,
 
-    // 挤压拉伸与受击震颤视觉反馈
     squash: 0,
     hitShake: 0,
     smokeTick: 0,
 
-    // 受击与抛物线冲量击飞
     knockbackPercent: 0,
     invulnTimer: 0,
     hitProtection: false,
@@ -380,12 +420,20 @@ export function createPlayer(slot, cfg) {
     launchAxis: null,
     pendingStackAfterKb: false,
 
-    // 空投补给道具增益
+    // 常驻空投 5 大神装运行态
+    laserAmmo: 0,
+    laserAngle: facing > 0 ? 0 : Math.PI,
+    laserTick: 0,
+    smgTimer: 0,
+    smgBurstLeft: 0,
+    smgShotWait: 0,
+    hyperSpeedTimer: 0,
+    hyperZapCd: 0,
+    hyperHistory: [],
     rocketShots: 0,
     bootsTimer: 0,
     pulseShieldTimer: 0,
 
-    // 技能通用与各角色状态
     skillCooldown: 0,
     cooldownTotal: 0,
     borrowed: null,
@@ -500,7 +548,6 @@ export function createPlayer(slot, cfg) {
     slideHitCooldown: 0,
     slideReleaseTimer: 0,
 
-    // 动作动画机
     action: 'idle',
     actionTimer: 0,
     actionDuration: 0,

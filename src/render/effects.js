@@ -1290,6 +1290,79 @@ export function drawCharacter(p) {
     ctx.restore();
   }
 
+  // 空投神装 ①：超音速神行残影与闪电电弧
+  if (p.hyperSpeedTimer > 0 && p.hyperHistory?.length) {
+    for (let i = 0; i < p.hyperHistory.length; i += 2) {
+      const h = p.hyperHistory[i];
+      ctx.save();
+      ctx.globalAlpha = 0.14 + i * 0.04;
+      drawStick(
+        { ...p, x: h.x, y: h.y, facing: h.facing, action: h.action, walkPhase: h.walkPhase, color: '#38f8c2' },
+        gridToScreenX(h.x),
+        gridToScreenY(h.y)
+      );
+      ctx.restore();
+    }
+    ctx.save();
+    ctx.strokeStyle = '#62ffcf';
+    ctx.shadowColor = '#28f0a8';
+    ctx.shadowBlur = 8;
+    ctx.lineWidth = 2.2;
+    for (let i = 0; i < 4; i++) {
+      const ang = state.globalTime * 11 + i * 1.57;
+      const sx = footX + Math.cos(ang) * 24;
+      const sy = footY - 46 + Math.sin(ang) * 32;
+      ctx.beginPath();
+      ctx.moveTo(sx, sy);
+      ctx.lineTo(sx + 8, sy - 9);
+      ctx.lineTo(sx - 4, sy - 14);
+      ctx.lineTo(sx + 6, sy - 24);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // 空投神装 ②：歼星巨型激光炮待发充能核心预警光环
+  if (p.laserAmmo > 0 && p.action !== 'laserBeam') {
+    ctx.save();
+    const pulse = 1 + 0.18 * Math.sin(state.globalTime * 14);
+    ctx.translate(footX + p.facing * 20, footY - 52);
+    ctx.scale(pulse, pulse);
+    ctx.shadowColor = '#ff2e88';
+    ctx.shadowBlur = 16;
+    ctx.fillStyle = '#ff2e88';
+    ctx.beginPath();
+    ctx.arc(0, 0, 9, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(0, 0, 4.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#ff8cc4';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(0, 0, 15, state.globalTime * 7, state.globalTime * 7 + 4.2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // 空投神装 ③：暴风冲锋枪随身武装挂载
+  if (p.smgTimer > 0 && p.action !== 'laserBeam') {
+    ctx.save();
+    ctx.translate(footX + p.facing * 22, footY - 48 + Math.sin(state.globalTime * 16) * 1.5);
+    ctx.scale(p.facing, 1);
+    ctx.fillStyle = '#262d38';
+    ctx.strokeStyle = '#ffb82e';
+    ctx.lineWidth = 1.8;
+    ctx.fillRect(-10, -5, 24, 8);
+    ctx.strokeRect(-10, -5, 24, 8);
+    ctx.fillRect(-4, 3, 5, 8);
+    ctx.fillRect(4, 3, 4, 10);
+    ctx.fillStyle = '#ffe57f';
+    ctx.fillRect(14, -3, 7, 4);
+    ctx.restore();
+  }
+
   ctx.save();
   if (p.pulseShieldTimer > 0) {
     ctx.save();
@@ -1508,6 +1581,88 @@ export function drawCharacter(p) {
     ctx.fill();
     ctx.restore();
   }
+}
+
+export function drawMegaLaser(p) {
+  if (p.respawnTimer > 0 || p.action !== 'laserBeam') return;
+  const t = state.globalTime;
+  const dirGx = Math.cos(p.laserAngle);
+  const dirGy = -Math.sin(p.laserAngle);
+  const ox = gridToScreenX(p.x + dirGx * 0.85);
+  const oy = gridToScreenY(p.y + 1.35 + dirGy * 0.85);
+  const remain = Math.max(0, (p.actionDuration || 2.35) - p.actionTimer);
+  const openScale = Math.max(0.35, Math.min(1, 0.4 + p.actionTimer / 0.08)) * Math.min(1, remain / 0.12 + 0.05);
+
+  const beamLen = 2600;
+  const flicker = 0.92 + 0.08 * Math.sin(t * 76);
+  const sY = openScale * flicker;
+
+  ctx.save();
+  ctx.translate(ox, oy);
+  ctx.rotate(p.laserAngle);
+
+  // 1. 重型歼星激光炮管主体
+  frame(-38, -16, 48, 32, '#1f2533', '#ff66b5', 3);
+  frame(-22, -10, 30, 20, '#ff2e88', INK, 2);
+
+  // 2. 多层纯几何高能光束（避免超大矩形 shadowBlur 触发浏览器 GPU 裁剪看不见的 Bug！）
+  ctx.fillStyle = 'rgba(255, 28, 122, 0.22)';
+  ctx.fillRect(0, -68 * sY, beamLen, 136 * sY);
+
+  ctx.fillStyle = 'rgba(255, 56, 148, 0.46)';
+  ctx.fillRect(0, -44 * sY, beamLen, 88 * sY);
+
+  ctx.fillStyle = '#ff2e88';
+  ctx.fillRect(0, -27 * sY, beamLen, 54 * sY);
+
+  ctx.fillStyle = '#ff94cc';
+  ctx.fillRect(0, -18 * sY, beamLen, 36 * sY);
+
+  // 3. 双螺旋等离子能量束流带
+  for (const phaseSign of [-1, 1]) {
+    ctx.strokeStyle = phaseSign > 0 ? '#fff0f8' : '#7ef9ff';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    for (let x = 0; x <= 2200; x += 26) {
+      const waveY = Math.sin(x * 0.022 - t * 36 + (phaseSign > 0 ? 0 : Math.PI)) * 23 * sY;
+      if (x === 0) ctx.moveTo(x, waveY);
+      else ctx.lineTo(x, waveY);
+    }
+    ctx.stroke();
+  }
+
+  // 4. 中心纯白炙热毁灭光核 (26px)
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, -13 * sY, beamLen, 26 * sY);
+
+  // 5. 沿光束高速飞溅的电浆粒子
+  for (let i = 0; i < 28; i++) {
+    const sx = (i * 137 + t * 1900) % 2100;
+    const sy = (i % 2 ? 1 : -1) * (20 + (i % 5) * 7 + Math.sin(t * 25 + i) * 5) * sY;
+    ctx.fillStyle = i % 3 === 0 ? '#ffffff' : '#ff85c2';
+    ctx.fillRect(sx, sy - 2, 26 + (i % 4) * 9, 4);
+  }
+
+  // 6. 炮口巨型聚能球与三道旋转能量环
+  ctx.strokeStyle = '#fff0f8';
+  ctx.lineWidth = 3.8;
+  for (let r = 0; r < 3; r++) {
+    ctx.beginPath();
+    const rad = (28 + r * 14) * openScale;
+    const a0 = t * (9 - r * 3) * (r % 2 ? -1 : 1);
+    ctx.ellipse(8, 0, rad * 0.44, rad, 0, a0, a0 + 4.5);
+    ctx.stroke();
+  }
+  ctx.fillStyle = 'rgba(255, 46, 136, 0.55)';
+  ctx.beginPath();
+  ctx.arc(8, 0, 36 * sY, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath();
+  ctx.arc(8, 0, 23 * sY, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.restore();
 }
 
 export function drawCallouts() {

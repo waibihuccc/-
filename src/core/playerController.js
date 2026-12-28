@@ -1,4 +1,4 @@
-// ===== 标准化玩家帧控制器：通用计时器 -> 击飞物理 -> 角色专属动作 -> 高速跑跳与智能出招 =====
+// ===== 标准化玩家帧控制器：支持霸体悬空旋转巨型激光炮、冲锋枪协同弹幕、超音速电弧与全角色招式 =====
 import {
   CELL,
   COLORS,
@@ -34,6 +34,9 @@ import {
   BASE_KNOCKBACK_LIMIT,
   HIT_PERCENT,
   SPIN_RANGE,
+  LASER_DURATION,
+  LASER_TURN_SPEED,
+  SMG_BURST_INTERVAL,
 } from '../config/constants.js';
 import { lightRange } from '../config/roster.js';
 import {
@@ -51,13 +54,15 @@ import {
   spawnSmoke,
 } from './state.js';
 import { sfx, playTone, playNoise } from './audio.js';
-import { grounded, damageFloor } from './stage.js';
+import { grounded, damageFloor, breakTile } from './stage.js';
 import {
   autoAimFacing,
   ritualMode,
   applyImpact,
   resolveValidHit,
   fireRocket,
+  queueSmgBurst,
+  fireSmgBullet,
 } from './combat.js';
 import {
   getActiveMoveSpeed,
@@ -96,6 +101,125 @@ function clampSafeX(x) {
   return Math.max(st.blastLeft + 2, Math.min(st.blastRight - 2, x));
 }
 
+// ===== 空投终极神装：歼星巨型激光炮（自身悬空霸体不可移动 + 方向键慢速旋转角度 + 贯穿全图碎台） =====
+function beginLaserBeam(p, opponent) {
+  p.laserAmmo = Math.max(0, p.laserAmmo - 1);
+  p.respawnShield = false;
+  p.angelPadTimer = 0;
+  autoAimFacing(p, opponent, 7, 3.5);
+  p.action = 'laserBeam';
+  p.actionTimer = 0;
+  p.actionDuration = LASER_DURATION;
+  p.laserAngle = p.facing >= 0 ? 0 : Math.PI;
+  p.laserTick = 0;
+  // 自身锁定悬空浮空状态，即使把脚下整块岛射爆也不会坠落！
+  p.vy = 0;
+  p.airVx = 0;
+  p.footSpeed = 0;
+  p.iceSpeed = 0;
+  p.attackPressed = false;
+  p.attackHoldTime = 0;
+
+  state.shakeAmp = Math.max(state.shakeAmp, 12);
+  state.shakeTimer = Math.max(state.shakeTimer, 0.25);
+  sfx.laserStart();
+  addBlastRing({
+    x: gridToScreenX(p.x + p.facing * 1.0),
+    y: gridToScreenY(p.y + 1.35),
+    radius: 16,
+    maxRadius: 148,
+    duration: 0.34,
+    color: '#ff2e88',
+  });
+  addCallout(p, '⚡ 歼星激光炮！(方向键调转角度)', '#ff5ca8', 1.15);
+}
+
+function updateLaserBeam(p, opponent, left, right, up, down, dt) {
+  p.actionTimer += dt;
+  p.vy = 0;
+  p.airVx = 0;
+  p.footSpeed = 0;
+  p.iceSpeed = 0;
+
+  // 方向键慢速旋转角度：
+  // 屏幕坐标系 (+x右, +y下) 下，朝左射 (angle=π, ux=-1, uy=0) 时按上键 (inY=-1)，叉积 cross = (-1)*(-1) = +1 > 0，
+  // angle 顺时针增大向 12 点钟方向慢速转动，全 360° 符合直觉！
+  const inX = Number(right) - Number(left);
+  const inY = Number(down) - Number(up);
+  if (inX !== 0 || inY !== 0) {
+    const ux = Math.cos(p.laserAngle);
+    const uy = Math.sin(p.laserAngle);
+    let cross = ux * inY - uy * inX;
+    const dot = ux * inX + uy * inY;
+    if (Math.abs(cross) < 0.08 && dot < -0.5) {
+      cross = ux < 0 ? 1 : -1;
+    }
+    if (Math.abs(cross) > 0.02) {
+      p.laserAngle += Math.sign(cross) * LASER_TURN_SPEED * dt;
+    }
+  }
+
+  if (Math.abs(Math.cos(p.laserAngle)) > 0.14) {
+    p.facing = Math.cos(p.laserAngle) >= 0 ? 1 : -1;
+  }
+
+  state.shakeAmp = Math.max(state.shakeAmp, 6.2);
+  state.shakeTimer = Math.max(state.shakeTimer, 0.08);
+
+  p.laserTick -= dt;
+  if (p.laserTick <= 0) {
+    p.laserTick = 0.095;
+    sfx.laserHum();
+
+    const dirGx = Math.cos(p.laserAngle);
+    const dirGy = -Math.sin(p.laserAngle); // 网格坐标 +y 向上
+    const ox = p.x + dirGx * 0.9;
+    const oy = p.y + 1.35 + dirGy * 0.9;
+
+    // 1. 贯穿全图摧毁光束扫过的地形浮岛！
+    let brokeAny = false;
+    for (const tile of state.tiles) {
+      if (tile.broken) continue;
+      const tx = (tile.left + tile.right) * 0.5;
+      const ty = tile.y;
+      const dx = tx - ox;
+      const dy = ty - oy;
+      const proj = dx * dirGx + dy * dirGy;
+      const perp = Math.abs(dx * dirGy - dy * dirGx);
+      if (proj > 1.15 && perp <= 1.18) {
+        breakTile(tile);
+        brokeAny = true;
+      }
+    }
+    if (brokeAny) sfx.crack();
+
+    // 2. 高频切割轰飞光束路径上的敌人！
+    if (opponent.respawnTimer <= 0) {
+      const dx = opponent.x - ox;
+      const dy = opponent.y + 1.15 - oy;
+      const proj = dx * dirGx + dy * dirGy;
+      const perp = Math.abs(dx * dirGy - dy * dirGx);
+      if (proj >= -0.4 && perp <= 1.55) {
+        const axis = {
+          x: Math.abs(dirGx) < 0.15 ? p.facing * 0.25 : dirGx,
+          y: Math.max(-0.2, dirGy * 0.85 + 0.28),
+        };
+        resolveValidHit(p, opponent, 3.25, Math.sign(dirGx) || p.facing, {
+          percentGain: 15,
+          launchAxis: axis,
+          laserHit: true,
+        });
+      }
+    }
+  }
+
+  if (p.actionTimer >= p.actionDuration) {
+    p.action = grounded(p) ? 'idle' : 'jump';
+    p.actionTimer = 0;
+    p.jumpsLeft = Math.max(1, p.jumpsLeft);
+  }
+}
+
 function beginStraightPunch(p, opponent) {
   autoAimFacing(p, opponent);
   const sp = getAtkSpeedMult(p);
@@ -112,11 +236,11 @@ function beginStraightPunch(p, opponent) {
           : (0.085 + STRAIGHT_LOCK) / sp;
   p.attackHitDone = false;
   p.squash = -0.12;
-  // 地面出拳附带微突进滑步，打击衔接更紧凑丝滑
   if (grounded(p)) {
     p.footSpeed = p.facing * Math.max(Math.abs(p.footSpeed), getActiveMoveSpeed(p) * 0.72);
     p.x += p.facing * PUNCH_LUNGE * 0.35;
   }
+  queueSmgBurst(p);
   if (p.rocketShots > 0) fireRocket(p, opponent);
   sfx.punch();
 }
@@ -149,6 +273,7 @@ function beginUpKick(p, opponent) {
     }
     addCallout(p, '升流斩', '#b9faff', 0.42);
   }
+  queueSmgBurst(p);
   if (p.rocketShots > 0) fireRocket(p, opponent);
   sfx.punch();
 }
@@ -163,6 +288,8 @@ function beginSlam(p, opponent) {
   p.actionTimer = 0;
   p.actionDuration = (SLAM_WINDUP + 0.08 + SLAM_RECOVER) / sp;
   p.attackHitDone = false;
+  queueSmgBurst(p);
+  if (p.rocketShots > 0) fireRocket(p, opponent);
   sfx.punch();
 }
 
@@ -184,7 +311,6 @@ export function groundStep(p, opponent, moveDir, dt, factor = 1) {
   const attacking = p.action === 'punch';
   if (moveDir !== 0) p.angelPadTimer = 0;
 
-  // 腕豪被动：朝敌方奔跑加速 +28%
   const towardEnemy =
     p.charId === 'counter' &&
     opponent.respawnTimer <= 0 &&
@@ -201,11 +327,11 @@ export function groundStep(p, opponent, moveDir, dt, factor = 1) {
     p.iceSpeed = p.footSpeed = moveDir * speed;
   } else if (state.world === 0) {
     const accel = moveDir ? ICE_ACCEL : ICE_DECEL;
-    p.iceSpeed += Math.max(-accel * dt, Math.min(accel * dt, moveDir * speed - p.iceSpeed));
+    const windTarget = moveDir * speed + state.blizzardDir * 2.8;
+    p.iceSpeed += Math.max(-accel * dt, Math.min(accel * dt, windTarget - p.iceSpeed));
     p.footSpeed = p.iceSpeed;
   } else if (moveDir) {
     const diff = moveDir * speed - p.footSpeed;
-    // 反向急停转向干脆利落并带起烟尘
     if (p.footSpeed && Math.sign(p.footSpeed) !== moveDir && Math.abs(p.footSpeed) > 4.5) {
       spawnSmoke(p.x, p.y, 2, { offsetY: -3, size: 7, speed: 32, duration: 0.2, color: '#f3ede0' });
       p.footSpeed = moveDir * speed * 0.55;
@@ -220,7 +346,6 @@ export function groundStep(p, opponent, moveDir, dt, factor = 1) {
   p.airVx = p.footSpeed;
   if (!attacking) p.action = Math.abs(p.footSpeed) > 0.2 ? 'walk' : 'idle';
 
-  // 同层轻微体积推挤（不锁死擦肩机动）
   const minSep = 0.62;
   const diff = p.x - opponent.x;
   if (
@@ -252,20 +377,20 @@ function airStep(p, moveDir, phys, dt) {
   }
 
   if (moveDir !== 0) {
-    const targetVx = moveDir * maxAirSpd;
+    const targetVx = moveDir * maxAirSpd + state.blizzardDir * 2.8;
     const delta = targetVx - p.airVx;
     p.airVx += Math.max(-AIR_ACCEL * dt, Math.min(AIR_ACCEL * dt, delta));
   } else {
     p.airVx = Math.sign(p.airVx) * Math.max(0, Math.abs(p.airVx) - AIR_DECEL * dt);
+    if (state.blizzardDir !== 0) p.airVx += state.blizzardDir * 6.5 * dt;
   }
   p.x += p.airVx * dt;
 }
 
-// ===== 核心帧更新（严格保证第一阶段走完通用计时器，绝不因提前 return 漏扣无敌/冷却！） =====
 export function updatePlayer(p, opponent, dt) {
   if (p.respawnTimer > 0) return;
 
-  // 1. 通用视觉形变与核心计时器统一递减（架构级防无敌 Bug 保障）
+  // 1. 通用形变、空投神装持续时间与核心计时器统一递减
   p.squash *= Math.exp(-16 * dt);
   if (Math.abs(p.squash) < 0.005) p.squash = 0;
   p.hitShake = Math.max(0, p.hitShake - dt);
@@ -278,12 +403,49 @@ export function updatePlayer(p, opponent, dt) {
     p.coyoteTimer = Math.max(0, p.coyoteTimer - dt);
   }
 
-  if (p.bootsTimer > 0) {
-    p.bootsTimer = Math.max(0, p.bootsTimer - dt);
-    p.maxJumps = p.bootsTimer > 0 ? 3 : MAX_JUMPS;
-    if (p.bootsTimer === 0 && p.jumpsLeft > MAX_JUMPS) p.jumpsLeft = MAX_JUMPS;
+  // 空投神装：暴风冲锋枪 & 超音速神行计时与残影/电击
+  if (p.smgTimer > 0) p.smgTimer = Math.max(0, p.smgTimer - dt);
+  if (p.smgBurstLeft > 0) {
+    p.smgShotWait -= dt;
+    if (p.smgShotWait <= 0) {
+      p.smgBurstLeft--;
+      p.smgShotWait = SMG_BURST_INTERVAL;
+      fireSmgBullet(p, opponent);
+    }
+  }
+
+  if (p.hyperSpeedTimer > 0) {
+    p.hyperSpeedTimer = Math.max(0, p.hyperSpeedTimer - dt);
+    p.hyperZapCd = Math.max(0, (p.hyperZapCd || 0) - dt);
+    p.maxJumps = p.hyperSpeedTimer > 0 ? 3 : MAX_JUMPS;
+    p.hyperHistory = p.hyperHistory || [];
+    p.hyperHistory.push({ x: p.x, y: p.y, facing: p.facing, action: p.action, walkPhase: p.walkPhase });
+    if (p.hyperHistory.length > 5) p.hyperHistory.shift();
+
+    // 超音速电弧擦身撞击：高速冲过敌人身边直接电麻震退！
+    const moveMag = Math.max(Math.abs(p.footSpeed), Math.abs(p.airVx));
+    if (
+      moveMag > 8.2 &&
+      p.hyperZapCd <= 0 &&
+      opponent.respawnTimer <= 0 &&
+      Math.abs(opponent.x - p.x) <= 1.2 &&
+      Math.abs(opponent.y - p.y) <= 1.4
+    ) {
+      p.hyperZapCd = 0.55;
+      const zapDir = Math.sign(opponent.x - p.x) || p.facing;
+      if (resolveValidHit(p, opponent, 1.35, zapDir, { percentGain: 14, liftY: 6.2 })) {
+        addCallout(opponent, '超速电击！', '#4dfad0', 0.5);
+      }
+    }
   } else {
-    p.maxJumps = MAX_JUMPS;
+    if (p.hyperHistory && p.hyperHistory.length) p.hyperHistory = [];
+    if (p.bootsTimer > 0) {
+      p.bootsTimer = Math.max(0, p.bootsTimer - dt);
+      p.maxJumps = p.bootsTimer > 0 ? 3 : MAX_JUMPS;
+    } else {
+      p.maxJumps = MAX_JUMPS;
+    }
+    if (p.jumpsLeft > p.maxJumps) p.jumpsLeft = p.maxJumps;
   }
   if (p.pulseShieldTimer > 0) p.pulseShieldTimer = Math.max(0, p.pulseShieldTimer - dt);
 
@@ -292,15 +454,15 @@ export function updatePlayer(p, opponent, dt) {
   const right = keys.has(k.right);
   const up = keys.has(k.up);
   const down = keys.has(k.down);
+  const rawAtkJust = !p.truck && !p.morph && justPressed.has(k.attack);
   const atkDown = !p.truck && !p.morph && keys.has(k.attack);
   const upJust = !p.truck && !p.morph && justPressed.has(k.up);
   const downJust = justPressed.has(k.down);
-  const atkJust = !p.truck && !p.morph && p.charId !== 'bomb' && justPressed.has(k.attack);
+  const atkJust = p.charId !== 'bomb' && rawAtkJust;
   const skillJust = p.charId !== 'bomb' && justPressed.has(k.skill);
   const direction = Number(right) - Number(left);
 
-  // 主动进攻立即解除重生保护罩
-  if (p.respawnShield && (atkJust || skillJust)) {
+  if (p.respawnShield && (rawAtkJust || justPressed.has(k.skill))) {
     p.respawnShield = false;
     p.invulnTimer = Math.min(p.invulnTimer, 0.05);
   }
@@ -401,13 +563,11 @@ export function updatePlayer(p, opponent, dt) {
   if (p.echoHasteTimer > 0) p.echoHasteTimer = Math.max(0, p.echoHasteTimer - dt);
   p.starCooldown = Math.max(0, p.starCooldown - dt * cooldownRate());
 
-  // 腕豪豪意衰减
   if (p.charId === 'counter' && p.grit > 0 && p.action !== 'windPunch') {
     if (p.gritHold > 0) p.gritHold = Math.max(0, p.gritHold - dt);
     else p.grit = Math.max(0, p.grit - 22 * dt);
   }
 
-  // 清理非自由态残留按键缓存
   if (!['idle', 'walk', 'jump'].includes(p.action)) {
     p.bladePress = null;
     p.stormPress = null;
@@ -425,10 +585,14 @@ export function updatePlayer(p, opponent, dt) {
   }
   if (!['walk', 'punch'].includes(p.action) || !grounded(p) || direction !== p.runDirection) p.runDistance = 0;
 
-  // 擎天柱重卡等离子喷气自救
   updateTruckJetpack(p, up, dt);
 
-  // 4. 专享不可打断技能动作推进
+  // 4. 歼星巨型激光炮持续轰射状态（霸体悬空 + 方向键慢转扫射）
+  if (p.action === 'laserBeam') {
+    updateLaserBeam(p, opponent, left, right, up, down, dt);
+    return;
+  }
+
   if (['goldRush', 'goldGuard', 'goldDrop'].includes(p.action)) {
     advanceGold(p, opponent, dt, skillJust);
     return;
@@ -474,7 +638,6 @@ export function updatePlayer(p, opponent, dt) {
     return;
   }
 
-  // 艾克·dio 大招支持在被击飞途中紧急回溯救命！
   if (skillOf(p) === 'echo' && p.skillCooldown <= 0 && skillJust && p.penguinTimer <= 0) {
     if (activateSkill(p, opponent)) return;
   }
@@ -484,13 +647,11 @@ export function updatePlayer(p, opponent, dt) {
     return;
   }
 
-  // 5. 炮弹出膛冲量 + 空气阻尼抛物线击飞步进
   if (p.action === 'knockback') {
     stepKnockback(p, direction, upJust, dt);
     return;
   }
 
-  // 6. 眩晕与臭企鹅形态分支
   if (p.penguinStun > 0) {
     if (!grounded(p)) stepGravity(p, getActiveJumpPhysics(p).g, dt);
     p.action = 'stun';
@@ -500,6 +661,15 @@ export function updatePlayer(p, opponent, dt) {
     updateMorphedPenguin(p, direction, upJust, downJust, down, atkJust, skillJust, dt);
     return;
   }
+
+  const free = ['idle', 'walk', 'jump'].includes(p.action);
+
+  // 持有【歼星巨型激光炮】时，任意角色在自由态按下普通攻击键直接悬空开射巨型激光！
+  if (free && rawAtkJust && p.laserAmmo > 0) {
+    beginLaserBeam(p, opponent);
+    return;
+  }
+
   if (p.charId === 'penguin' && p.action === 'penguinSing') {
     updatePenguinSing(p, opponent, direction, atkDown, dt);
     return;
@@ -513,16 +683,11 @@ export function updatePlayer(p, opponent, dt) {
     p.actionTimer = 0;
   }
 
-  const free = ['idle', 'walk', 'jump'].includes(p.action);
-
-  // 爆爆部署与同步引爆
   if (handleBombInput(p, opponent, free)) return;
 
-  // 水门苦无/闪现 & 佐助长短按雷炎双刃
   if (bladeInput(p, opponent, skillJust, free)) return;
   if (stormSkillInput(p, opponent, skillJust, free)) return;
 
-  // 水门防反突进斩与飞雷神强化闪击
   if (free && atkJust && p.goldReady && !down && !up) {
     autoAimFacing(p, opponent, 5.2, 2.5);
     p.goldCharges = Math.max(0, (p.goldCharges || 1) - 1);
@@ -540,15 +705,16 @@ export function updatePlayer(p, opponent, dt) {
     p.actionTimer = 0;
     p.vy = p.footSpeed = p.iceSpeed = 0;
     if (p.invulnTimer <= 0.08 && !p.hitProtection) p.invulnTimer = 0;
+    queueSmgBurst(p);
     sfx.throwWhoosh();
     return;
   }
   if (free && atkJust && p.flashUntil > state.globalTime) {
+    queueSmgBurst(p);
     flashAttack(p, opponent);
     return;
   }
 
-  // 路飞橡胶弹射追击
   if (
     p.charId === 'bellows' &&
     p.springUntil > state.globalTime &&
@@ -580,7 +746,6 @@ export function updatePlayer(p, opponent, dt) {
     return;
   }
 
-  // 飞段下+技能收阵 & 圈内狂刺传伤
   if ((free || p.action === 'ritualBeat') && p.ritualLeft > 0 && skillJust && down) {
     const refund = Math.min(3, p.ritualLeft);
     p.ritualLeft = 0;
@@ -593,11 +758,11 @@ export function updatePlayer(p, opponent, dt) {
     return;
   }
   if (ritualMode(p) && (p.action === 'ritualBeat' || (free && (atkJust || atkDown)))) {
+    if (atkJust) queueSmgBurst(p);
     updateRitualBeat(p, opponent, direction, dt);
     return;
   }
 
-  // 借风弹起追击
   if (free && upJust && p.bounceUntil > state.globalTime) {
     p.bounceUntil = 0;
     p.action = 'jump';
@@ -607,12 +772,10 @@ export function updatePlayer(p, opponent, dt) {
     return;
   }
 
-  // 主动技能触发
   if (skillOf(p) !== 'bomb' && p.skillCooldown <= 0 && p.baituPhaseTimer <= 0 && skillJust && p.action !== 'release') {
     if (activateSkill(p, opponent)) return;
   }
 
-  // 借风天砸
   if (p.action === 'kiteSlam') {
     p.actionTimer += dt;
     if (!p.attackHitDone) p.x += direction * 5.2 * dt;
@@ -661,13 +824,11 @@ export function updatePlayer(p, opponent, dt) {
     return;
   }
 
-  // 腕豪蓄意轰拳
   if (p.action === 'windPunch') {
     updateWindPunch(p, opponent, direction, dt);
     return;
   }
 
-  // 常规重力推进
   const phys = getActiveJumpPhysics(p);
   p.gravity = phys.g;
   if (!grounded(p) && stepGravity(p, p.gravity, dt)) {
@@ -678,8 +839,11 @@ export function updatePlayer(p, opponent, dt) {
     }
   }
 
-  // 路飞五档连续手枪
   if (p.awake && free && (atkJust || atkDown) && !down && (!up || !grounded(p))) {
+    if (atkJust) {
+      queueSmgBurst(p);
+      if (p.rocketShots > 0) fireRocket(p, opponent);
+    }
     p.action = 'pistols';
     p.actionTimer = p.roundShot = 0;
     p.attackPressed = false;
@@ -691,7 +855,6 @@ export function updatePlayer(p, opponent, dt) {
     return;
   }
 
-  // 空中飞踢（含智能近身自动转向 + 大判定范围）
   if (p.action === 'airKick') {
     p.actionTimer += dt * (p.shock > 0 ? 0.7 : 1);
     if (grounded(p) || p.actionTimer >= AIR_KICK_DURATION) {
@@ -699,7 +862,6 @@ export function updatePlayer(p, opponent, dt) {
       p.actionTimer = 0;
       return;
     }
-    // 飞踢中依然允许二段跳取消，空战连段更丝滑！
     if (upJust && p.actionTimer >= 0.14 && performJump(p, direction, phys)) return;
 
     const t = p.actionTimer;
@@ -722,7 +884,6 @@ export function updatePlayer(p, opponent, dt) {
     return;
   }
 
-  // 地面/移动直拳状态机（大幅扩大判定框 + 贴脸擦肩包容）
   if (p.action === 'punch') {
     if (grounded(p)) groundStep(p, opponent, direction, dt, 0.88);
     if (atkJust && !up && !down && p.actionDuration - p.actionTimer <= 0.15) p.punchQueue = true;
@@ -871,7 +1032,6 @@ export function updatePlayer(p, opponent, dt) {
   }
 
   // 7. 自由态招式与移动输入响应
-  // 空中攻击
   if (atkJust && !grounded(p)) {
     p.respawnShield = false;
     if (direction) p.facing = direction;
@@ -886,40 +1046,35 @@ export function updatePlayer(p, opponent, dt) {
       p.actionDuration = AIR_KICK_DURATION;
       p.attackHitDone = false;
       p.kickAngle = Math.max(-0.45, Math.min(0.85, (opponent.y - p.y) * 0.52));
+      queueSmgBurst(p);
       if (p.rocketShots > 0) fireRocket(p, opponent);
       sfx.throwWhoosh();
     }
     return;
   }
 
-  // 地面组合技：W + G 上挑斩 / S + G 震地重砸
   if (atkJust && up && grounded(p)) {
     beginUpKick(p, opponent);
     return;
   }
   if (atkJust && down && grounded(p) && keys.has(k.down) && !downJust) {
-    // 按住下键 + 攻击触发砸地；单按 S 零延迟下穿
     beginSlam(p, opponent);
     return;
   }
 
-  // 零延迟秒下穿 & 空中极速下坠 (Fast Fall)
   if (!atkJust && !skillJust) {
     tryDropOrFastFall(p, downJust, down);
   }
 
-  // 真·自由一段跳 / 二段跳（及三段跳）
   if (upJust && !p.truck) {
     performJump(p, direction, phys);
   }
 
-  // 空中自由 100% 机动控制
   if (!grounded(p)) {
     airStep(p, direction, phys, dt);
     return;
   }
 
-  // 地面普攻（臭企鹅保留短按砸石 / 长按唱歌特殊机制）
   if (p.charId === 'penguin') {
     if (atkJust) {
       p.respawnShield = false;
@@ -929,6 +1084,7 @@ export function updatePlayer(p, opponent, dt) {
     if (p.attackPressed && atkDown) {
       p.attackHoldTime += dt;
       if (p.attackHoldTime >= 0.16) {
+        queueSmgBurst(p);
         p.action = 'penguinSing';
         p.singTick = 0;
         p.actionTimer = 0;

@@ -1,4 +1,4 @@
-// ===== Web Audio 合成器音效与双通道 BGM 滤镜混音 =====
+// ===== Web Audio 合成器音效与双通道 BGM 滤镜混音（新增巨型激光炮、冲锋枪、空袭警报与疯狗号角） =====
 import { state } from './state.js';
 
 let audioCtx = null;
@@ -63,7 +63,6 @@ export function syncMusic() {
       const node = ac.createBufferSource();
       const fade = ac.createGain();
       node.buffer = bgm.tracks[name];
-      // 3命制对局不设 60s 限时，选人曲与战斗曲均循环播放
       node.loop = true;
       fade.gain.value = name === 'select' ? 1 : 0.15;
       if (name !== 'select') fade.gain.setTargetAtTime(1, now, 0.12);
@@ -118,60 +117,57 @@ export function unlockMusic() {
 export function initAudioListeners() {
   document.addEventListener('visibilitychange', syncMusic);
   window.addEventListener('pointerdown', unlockMusic, { passive: true });
-  window.addEventListener('pageshow', () => {
-    if (audioCtx) ensureAudio();
-  });
-  document.addEventListener('visibilitychange', () => {
-    if (!document.hidden && audioCtx) ensureAudio();
-  });
 }
 
-export function playTone(type, freqStart, freqEnd, duration, vol = 0.08, delay = 0) {
-  if (!audioCtx || !effectsBus) return;
+export function playTone(type, f0, f1, duration, gainVal = 0.12, delay = 0) {
+  ensureAudio();
+  if (!audioCtx) return;
   const now = audioCtx.currentTime + delay;
   const osc = audioCtx.createOscillator();
   const gain = audioCtx.createGain();
   osc.type = type;
-  osc.frequency.setValueAtTime(freqStart, now);
-  osc.frequency.exponentialRampToValueAtTime(Math.max(20, freqEnd), now + duration);
-  gain.gain.setValueAtTime(0.001, now);
-  gain.gain.linearRampToValueAtTime(vol, now + 0.005);
-  gain.gain.linearRampToValueAtTime(vol * 0.75, now + duration * 0.3);
+  osc.frequency.setValueAtTime(Math.max(20, f0), now);
+  if (f1 && f1 !== f0) {
+    osc.frequency.exponentialRampToValueAtTime(Math.max(20, f1), now + duration);
+  }
+  gain.gain.setValueAtTime(gainVal, now);
   gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
   osc.connect(gain);
-  gain.connect(effectsBus);
+  gain.connect(effectsBus || audioCtx.destination);
   osc.start(now);
-  osc.stop(now + duration + 0.01);
+  osc.stop(now + duration + 0.02);
 }
 
-export function playNoise(duration, vol = 0.06, lowFreq = 260, delay = 0) {
-  if (!audioCtx || !effectsBus) return;
-  const sampleCount = Math.floor(audioCtx.sampleRate * duration);
-  const buf = audioCtx.createBuffer(1, sampleCount, audioCtx.sampleRate);
+export function playNoise(duration, gainVal = 0.12, filterFreq = 800) {
+  ensureAudio();
+  if (!audioCtx) return;
+  const len = Math.max(1, Math.floor(audioCtx.sampleRate * duration));
+  const buf = audioCtx.createBuffer(1, len, audioCtx.sampleRate);
   const data = buf.getChannelData(0);
-  for (let i = 0; i < sampleCount; i++) {
-    data[i] = (Math.random() * 2 - 1) * (1 - i / sampleCount);
+  for (let i = 0; i < len; i++) {
+    data[i] = (Math.random() * 2 - 1) * (1 - i / len);
   }
   const src = audioCtx.createBufferSource();
   src.buffer = buf;
   const filter = audioCtx.createBiquadFilter();
   filter.type = 'lowpass';
-  filter.frequency.value = lowFreq;
+  filter.frequency.setValueAtTime(filterFreq, audioCtx.currentTime);
   const gain = audioCtx.createGain();
-  gain.gain.value = vol;
+  gain.gain.setValueAtTime(gainVal, audioCtx.currentTime);
+  gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + duration);
   src.connect(filter);
   filter.connect(gain);
-  gain.connect(effectsBus);
-  src.start(audioCtx.currentTime + delay);
+  gain.connect(effectsBus || audioCtx.destination);
+  src.start();
 }
 
 const cues = {
-  nail: ['triangle', 0.14, 0.26, [880, 660, 330, 110], 0.88],
-  kite: ['sine', 0.075, 0.22, [370, 554, 740], 1.35],
-  echo: ['sine', 0.085, 0.24, [1046, 784, 523, 784, 1046], 0.76],
-  baitu: ['sine', 0.065, 0.23, [620, 390, 220], 0.48],
-  phase: ['triangle', 0.085, 0.35, [330, 660, 1320], 1.1],
-  counter: ['triangle', 0.105, 0.21, [110, 147, 196, 294], 1.3],
+  prime: ['sawtooth', 0.075, 0.18, [165, 220, 330, 440], 1.15],
+  kite: ['sine', 0.055, 0.28, [392, 587, 784, 1175], 1.24],
+  echo: ['triangle', 0.06, 0.17, [1046, 784, 587, 440], 0.85],
+  baitu: ['sine', 0.09, 0.24, [311, 233], 0.56],
+  phase: ['sine', 0.08, 0.28, [370, 554, 740], 1.12],
+  counter: ['sawtooth', 0.1, 0.26, [98, 98, 196], 0.78],
   ritual: ['sine', 0.19, 0.55, [147, 155, 110], 0.68],
   steal: ['triangle', 0.075, 0.19, [1318, 659, 988], 0.72],
   gust: ['sine', 0.038, 0.11, [1245, 830], 0.36],
@@ -227,15 +223,48 @@ export const sfx = {
   },
   cratePickup: () => {
     playTone('triangle', 523, 784, 0.09, 0.08);
-    playTone('triangle', 784, 1046, 0.13, 0.09, 0.07);
+    playTone('triangle', 784, 1175, 0.15, 0.1, 0.06);
+  },
+  laserStart: () => {
+    playTone('sawtooth', 140, 880, 0.26, 0.16);
+    playTone('sine', 1220, 420, 0.45, 0.13, 0.08);
+    playNoise(0.55, 0.22, 1800);
+  },
+  laserHum: () => {
+    playTone('sawtooth', 105, 138, 0.12, 0.07);
+    playNoise(0.09, 0.06, 1500);
+  },
+  smgShot: () => {
+    playNoise(0.055, 0.09, 2400);
+    playTone('square', 460, 165, 0.048, 0.075);
+  },
+  hyperPickup: () => {
+    playTone('sine', 440, 1320, 0.18, 0.1);
+    playTone('triangle', 880, 1760, 0.22, 0.09, 0.06);
+  },
+  airstrikeSiren: () => {
+    playTone('sawtooth', 420, 840, 0.32, 0.11);
+    playTone('sawtooth', 840, 420, 0.32, 0.11, 0.32);
+    playTone('sawtooth', 420, 920, 0.34, 0.11, 0.64);
+  },
+  berserkAlert: () => {
+    playTone('sawtooth', 196, 392, 0.32, 0.14);
+    playTone('sawtooth', 262, 523, 0.38, 0.14, 0.16);
+    playNoise(0.38, 0.15, 950);
+  },
+  madDogAlert: () => {
+    playTone('sawtooth', 147, 587, 0.35, 0.16);
+    playTone('sawtooth', 220, 880, 0.42, 0.16, 0.18);
+    playTone('square', 440, 1175, 0.45, 0.13, 0.35);
+    playNoise(0.55, 0.2, 1400);
   },
   rocketFire: () => {
-    playNoise(0.18, 0.11, 1300);
-    playTone('sawtooth', 320, 140, 0.16, 0.09);
+    playNoise(0.18, 0.12, 1300);
+    playTone('sawtooth', 320, 120, 0.18, 0.1);
   },
   rocketBoom: () => {
-    playNoise(0.34, 0.18, 680);
-    playTone('sawtooth', 165, 38, 0.28, 0.14);
+    playNoise(0.38, 0.2, 680);
+    playTone('sawtooth', 165, 36, 0.3, 0.15);
   },
   skillNail: () => {
     playTone('sawtooth', 140, 82, 0.25, 0.08);

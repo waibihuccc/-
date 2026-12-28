@@ -8,6 +8,7 @@ import {
   COLORS,
   song,
   sans,
+  ROUND_DURATION,
   STOP_DURATION,
   KITE_SKILL_DURATION,
   RITUAL_DURATION,
@@ -25,6 +26,8 @@ import {
   state,
   keys,
   currentStage,
+  isBerserk,
+  isMadDog,
   bombRules,
   roundFighter,
   hitGain,
@@ -55,7 +58,7 @@ export function drawSelectScreen() {
   paperBase();
   inkText('台 边', 56, 70, 54, INK, 'left', song, 900);
   inkText('选 择 角 色', 640, 68, 40, INK, 'center', song, 900);
-  inkText('3命破界淘汰制  ·  极地浮冰群岛 / 双峰熔岩高塔 / 血月悬空古堡', 640, 112, 16, INK);
+  inkText('3命破界淘汰  ·  1:30倒计时  ·  1分钟暴走  ·  90秒超级疯狗神装空投雨', 640, 112, 16, INK);
 
   for (let side = 0; side < 2; side++) {
     const cfg = ROSTER[state.selectIndex[side]];
@@ -114,31 +117,28 @@ export function drawSelectScreen() {
     ctx.restore();
   });
 
-  inkText('每人 3 命 · 击飞出四向死线扣命 · 全员自由二段跳 · 近身智能自动索敌', 640, 550, 15.5, INK, 'center', song, 800);
+  inkText('常驻神装空投(巨型激光炮/冲锋枪/超速/轰炸/三联重炮)  ·  超长雕塑主平台  ·  自由二段跳', 640, 550, 15, INK, 'center', song, 800);
   inkText(!bgm.ctx ? '按键或点击开启音乐' : 'B  音乐 ' + (bgm.muted ? '关' : '开'), 640, 575, 13, '#60584c');
 
-  // 底部 4 个零遮挡对称功能按钮 (x: 266..1014, y: 598..658)
-  frame(266, 598, 180, 60, INK);
-  inkText('经典对决', 356, 619, 20, PAPER, 'center', song, 900);
-  inkText('SPACE · 3命乱斗', 356, 643, 13, '#ebd490');
+  // 底部 3 个对称核心模式按钮（空投已常驻开启，移除旧开关）
+  frame(344, 598, 190, 60, INK);
+  inkText('经典对决', 439, 619, 21, PAPER, 'center', song, 900);
+  inkText('SPACE · 神装乱斗', 439, 643, 13, '#ebd490');
 
-  frame(458, 598, 180, 60, RED);
-  inkText('爆爆大作战', 548, 619, 20, PAPER, 'center', song, 900);
-  inkText('M · 七层爆破', 548, 643, 13, '#fff0bd');
+  frame(545, 598, 190, 60, RED);
+  inkText('爆爆大作战', 640, 619, 21, PAPER, 'center', song, 900);
+  inkText('M · 七层爆破', 640, 643, 13, '#fff0bd');
 
-  frame(650, 598, 180, 60, '#2d5955');
-  inkText('训练场', 740, 619, 20, PAPER, 'center', song, 900);
-  inkText('T · 无限练习', 740, 643, 13, '#d5f7f0');
-
-  frame(842, 598, 172, 60, state.cratesEnabled ? '#3b5878' : '#7b7467');
-  inkText('空投: ' + (state.cratesEnabled ? '开启' : '关闭'), 928, 619, 19, PAPER, 'center', song, 900);
-  inkText('C · 火箭/三段靴', 928, 643, 13, state.cratesEnabled ? '#bae8ff' : '#e0dcd2');
+  frame(746, 598, 190, 60, '#2d5955');
+  inkText('训练场', 841, 619, 21, PAPER, 'center', song, 900);
+  inkText('T · 无限练习', 841, 643, 13, '#d5f7f0');
 
   inkText(
-    '一体雕塑感可破坏浮岛 (9s自动凝结修复)    /    按住 H 招式详情    /    点击两侧立绘切换 P' + ((state.mouseSlot || 0) + 1),
+    '极地冰原(暴风雪) / 火山熔岩(喷发+热流) / 血月古堡(失重潮汐)   /   按住 H 招式详情   /   点击立绘切换 P' +
+      ((state.mouseSlot || 0) + 1),
     640,
     686,
-    14,
+    13.5,
     '#60584c'
   );
   ctx.restore();
@@ -482,14 +482,25 @@ function drawStatus(p) {
   ctx.fillText(skillStatus(p) + count, anchor, p.charId === 'counter' ? 90 : 85, 345);
 
   const effects = [];
-  if (p.rocketShots > 0) effects.push(`🚀火箭×${p.rocketShots}`);
-  if (p.bootsTimer > 0) effects.push(`⚡三段靴 ${p.bootsTimer.toFixed(0)}s`);
-  if (p.pulseShieldTimer > 0) effects.push(`🛡️反震盾 ${p.pulseShieldTimer.toFixed(0)}s`);
+  if (p.action === 'laserBeam') effects.push('⚡歼星激光扫射中！(方向键转向)');
+  else if (p.laserAmmo > 0) effects.push('⚡巨型激光炮就绪(按普攻)');
+  if (p.smgTimer > 0) effects.push(`🔫冲锋枪 ${p.smgTimer.toFixed(1)}s`);
+  if (p.hyperSpeedTimer > 0) effects.push(`⚡超音速 ${p.hyperSpeedTimer.toFixed(1)}s`);
+  if (p.rocketShots > 0) effects.push(`🚀三联重炮×${p.rocketShots}`);
   if (remaining > 0) effects.push('易伤×2 ' + remaining.toFixed(1) + 's');
   if (p.shock > 0) effects.push('麻痹 ' + p.shock.toFixed(1) + 's');
   if (p.burn > 0) effects.push('灼烧 ' + p.burn.toFixed(1) + 's');
   if (effects.length) {
-    ctx.fillStyle = p.rocketShots ? '#ff9f6e' : p.bootsTimer ? '#7ef7c4' : p.shock ? '#88f2ff' : '#ffba91';
+    ctx.fillStyle =
+      p.laserAmmo || p.action === 'laserBeam'
+        ? '#ff6eb4'
+        : p.smgTimer
+          ? '#ffd15c'
+          : p.hyperSpeedTimer
+            ? '#65f8c8'
+            : p.rocketShots
+              ? '#ff9f6e'
+              : '#ffba91';
     ctx.fillText(effects.join(' · '), anchor, p.charId === 'counter' ? 107 : 104, 345);
   }
 
@@ -674,6 +685,21 @@ export function drawUI() {
   const [p1, p2] = state.players;
   if (!p1 || !p2) return;
 
+  const berserk = isBerserk();
+  const madDog = isMadDog();
+
+  // 1分钟【暴走状态】与 90秒【超级疯狗模式】全屏四周赤焰气场边框
+  if (state.phase === 'playing' && (berserk || madDog)) {
+    ctx.save();
+    const pulse = 0.55 + 0.45 * Math.sin(state.globalTime * (madDog ? 14 : 7));
+    ctx.strokeStyle = madDog
+      ? `rgba(255, 38, 92, ${0.42 + 0.28 * pulse})`
+      : `rgba(255, 118, 42, ${0.28 + 0.2 * pulse})`;
+    ctx.lineWidth = madDog ? 14 : 9;
+    ctx.strokeRect(0, 0, W, H);
+    ctx.restore();
+  }
+
   drawOffscreenMagnifiers();
 
   ctx.save();
@@ -694,15 +720,67 @@ export function drawUI() {
   ctx.textAlign = 'center';
   ctx.fillStyle = '#fff';
   if (state.training) {
-    inkText('训练场  ·  无限时间', W / 2, 26, 18, '#7ef2dc', 'center', song, 900);
-    inkText('不碎台  ·  无虚空扣命', W / 2, 53, 13.5, '#d5f7f0', 'center', sans, 700);
+    inkText('训练场  ·  无限时间（空投体验开启）', W / 2, 24, 17, '#7ef2dc', 'center', song, 900);
+    inkText('不碎台  ·  无虚空扣命', W / 2, 52, 13.5, '#d5f7f0', 'center', sans, 700);
     inkText('T 终结动画  |  Y 斩杀动画  |  K 重置木桩  |  P 选人', W / 2, 82, 12.5, '#ede9db', 'center', sans, 600);
-  } else {
+  } else if (state.rush) {
     inkText(`第 ${state.roundNumber} 局  ·  ${currentStage().shortName}`, W / 2, 19, 13.5, '#dedacb');
     ctx.font = 'bold 30px -apple-system,sans-serif';
     ctx.fillStyle = '#ffffff';
     ctx.fillText(state.scores[0] + '  :  ' + state.scores[1], W / 2, 52);
-    inkText('三 命 淘 汰 制', W / 2, 83, 15, '#ffdd98', 'center', song, 800);
+    inkText('爆 爆 七 层 乱 斗', W / 2, 83, 15, '#ffdd98', 'center', song, 800);
+  } else if (madDog) {
+    // 90秒到点：超级疯狗模式 HUD！
+    inkText(`第 ${state.roundNumber} 局   ·   比分 ${state.scores[0]} : ${state.scores[1]}`, W / 2, 18, 13.5, '#ffd4dd');
+    const flash = Math.sin(state.globalTime * 18) > 0;
+    inkText('🔥 超 级 疯 狗 模 式 🔥', W / 2, 51, 24, flash ? '#fff48f' : '#ff4d79', 'center', song, 900);
+    inkText('0.5秒神装空投雨  ·  打飞即绝杀终结！', W / 2, 84, 13.5, '#ffb8cc', 'center', sans, 700);
+  } else {
+    // 01:30 倒计时 + 1分钟后最后30秒暴走状态
+    const rem = Math.max(0, Math.ceil(ROUND_DURATION - state.elapsed));
+    const mm = String(Math.floor(rem / 60)).padStart(2, '0');
+    const ss = String(rem % 60).padStart(2, '0');
+    inkText(
+      `第 ${state.roundNumber} 局 · ${currentStage().shortName}  (${state.scores[0]} : ${state.scores[1]})`,
+      W / 2,
+      18,
+      13,
+      '#dedacb'
+    );
+    ctx.font = `900 ${berserk ? 35 : 32}px -apple-system, BlinkMacSystemFont, sans-serif`;
+    ctx.fillStyle = berserk
+      ? Math.sin(state.globalTime * 14) > 0
+        ? '#ff5a3c'
+        : '#ffd86b'
+      : '#ffffff';
+    ctx.fillText(`${mm}:${ss}`, W / 2, 52);
+
+    const subLabel = berserk
+      ? '🔥 暴走状态 · 击飞与空投加速！'
+      : state.blizzardDir !== 0
+        ? `❄ 极地暴风雪 ${state.blizzardDir > 0 ? '>>> 顺风向右' : '<<< 顺风向左'}`
+        : state.world === 2 && state.eclipseActive
+          ? '🌕 血月低重力月蚀开启'
+          : '常驻神装空投 · 三命制';
+    inkText(
+      subLabel,
+      W / 2,
+      84,
+      13.5,
+      berserk ? '#ff9d78' : state.blizzardDir ? '#a8f0ff' : state.eclipseActive ? '#ffb3d1' : '#ffdd98',
+      'center',
+      sans,
+      700
+    );
+  }
+
+  // 阶段切换全屏高光横幅（1分钟暴走 / 90秒超级疯狗）
+  if (state.phase === 'playing' && state.bannerTimer > 0) {
+    ctx.save();
+    const fade = Math.min(1, state.bannerTimer * 2.5);
+    ctx.globalAlpha = fade;
+    stamp(state.bannerText, W / 2, 152, 340, state.bannerColor);
+    ctx.restore();
   }
 
   const stage = currentStage();

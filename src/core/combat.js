@@ -1,4 +1,4 @@
-// ===== 战斗判定中心、智能近身自动瞄准、冲量抛物线击飞解算、3命淘汰与空投弹道 =====
+// ===== 战斗判定中心、智能自动瞄准、抛物线击飞、超级疯狗终结判定与 5 大神装弹道解算 =====
 import {
   CELL,
   COLORS,
@@ -11,6 +11,7 @@ import {
   KB_HITSTUN_MAX,
   AUTO_AIM_RANGE,
   AUTO_AIM_DY,
+  SMG_BURST_COUNT,
   BAITU_PHASE_DURATION,
   BAITU_PERFECT_WINDOW,
   BAITU_PERFECT_CD_REDUCE,
@@ -39,6 +40,8 @@ import {
   state,
   justPressed,
   currentStage,
+  isBerserk,
+  isMadDog,
   hitGain,
   skillOf,
   gridToScreenX,
@@ -49,9 +52,9 @@ import {
   spawnKOBlast,
 } from './state.js';
 import { sfx, skillCue, playTone } from './audio.js';
-import { surfaceBelow, damageFloor, grounded } from './stage.js';
+import { surfaceBelow, damageFloor, breakTile, grounded } from './stage.js';
 
-// ===== 近身智能自动转向 (Proximity Auto-Aim)：走到敌人脸上出招自动锁定朝向 =====
+// ===== 近身智能自动转向 (Proximity Auto-Aim) =====
 export function autoAimFacing(p, opponent, maxRange = AUTO_AIM_RANGE, maxDy = AUTO_AIM_DY) {
   if (!opponent || opponent.respawnTimer > 0) return;
   const dx = opponent.x - p.x;
@@ -61,7 +64,6 @@ export function autoAimFacing(p, opponent, maxRange = AUTO_AIM_RANGE, maxDy = AU
   }
 }
 
-// ===== 角色状态辅助查询 =====
 export const perfectShield = p => p.baituBuffTimer > 0 && p.phaseReward === PHASE_PERFECT;
 export const isPerfectWindow = p => p.baituPhaseTimer >= BAITU_PHASE_DURATION - BAITU_PERFECT_WINDOW;
 
@@ -86,9 +88,20 @@ export function wavePower(p, gritOverride) {
   return WAVE_POWER + (WAVE_MAX - WAVE_POWER) * g;
 }
 
+// 巨型激光炮开射期间 ('laserBeam') 同样拥有全程霸体，不可被击飞打断！
 export function skillArmor(p) {
   return (
-    ['goldGuard', 'goldDrop', 'boneLift', 'boneCaught', 'drum', 'starDive', 'flurry', 'suspended'].includes(p.action) ||
+    [
+      'laserBeam',
+      'goldGuard',
+      'goldDrop',
+      'boneLift',
+      'boneCaught',
+      'drum',
+      'starDive',
+      'flurry',
+      'suspended',
+    ].includes(p.action) ||
     (p.action === 'windPunch' && !p.attackHitDone) ||
     (p.action === 'inflate' && p.actionTimer < GIANT_IMPACT)
   );
@@ -105,7 +118,6 @@ export function goldBurst(x, y, color, maxRadius) {
   });
 }
 
-// ===== 腕豪豪意值增长（适配 3命制：100%~160% 受击值下极速攒满） =====
 export function gainGrit(p, factor = 1) {
   if (p.charId !== 'counter') return;
   const mult = 1 + p.knockbackPercent / 72;
@@ -121,14 +133,14 @@ export function gainGrit(p, factor = 1) {
 }
 
 export function reflectRitual(attacker, defender, amount = HIT_PERCENT) {
-  if (!linked(defender, attacker) || perfectShield(attacker)) return;
+  if (!attacker || !linked(defender, attacker) || perfectShield(attacker)) return;
   const gain = hitGain(amount);
   attacker.knockbackPercent += gain;
   gainGrit(attacker, amount / HIT_PERCENT);
   addCallout(attacker, `反噬 +${gain}%`, '#ffe0d5', 0.6);
 }
 
-// ===== 3 命制破界扣命与决胜结算 =====
+// ===== 3 命制破界扣命 & 超级疯狗模式决胜自动衔接终结特写动画 =====
 export function triggerStockKO(victim, exitSide = 'bottom') {
   if (victim.respawnTimer > 0 || state.phase !== 'playing' || state.koOutroTimer > 0) return;
 
@@ -147,7 +159,6 @@ export function triggerStockKO(victim, exitSide = 'bottom') {
     return;
   }
 
-  // 清除与死者绑定的时停
   if (state.timeStop && (state.timeStop.target === victim || state.timeStop.caster === victim)) {
     const t = state.timeStop.target;
     if (t && t.action === 'pinned') t.action = 'jump';
@@ -156,26 +167,36 @@ export function triggerStockKO(victim, exitSide = 'bottom') {
 
   spawnKOBlast(victim, exitSide);
   sfx.koBlast();
-  state.shakeAmp = 17;
+  state.shakeAmp = 18;
   state.shakeTimer = 0.36;
   state.hitFreeze = 0.085;
 
-  victim.lives = Math.max(0, victim.lives - 1);
+  // 超级疯狗模式下：把敌人打飞出界即刻绝杀清空余命并播放胜者专属终结动画！
+  if (isMadDog()) {
+    victim.lives = 0;
+  } else {
+    victim.lives = Math.max(0, victim.lives - 1);
+  }
   victim.lifeLostFlash = 0.95;
 
   const survivor = state.players[1 - victim.id];
   if (victim.lives <= 0) {
-    // 该角色 3 命耗尽！进入破界慢动作特写 -> 游戏结束
     victim.respawnTimer = 99;
     state.roundWinner = survivor.lives > 0 ? survivor.id : null;
     state.matchWinner = state.roundWinner;
-    state.koOutroTimer = KO_OUTRO_DURATION;
+    if (isMadDog() && state.roundWinner !== null) {
+      // 疯狗模式决胜！破界光柱闪烁后直接无缝切入胜者专属终结演出！
+      state.madDogWin = true;
+      state.koOutroTimer = 0.56;
+    } else {
+      state.madDogWin = false;
+      state.koOutroTimer = KO_OUTRO_DURATION;
+    }
   } else {
     victim.respawnTimer = RESPAWN_DELAY;
   }
 }
 
-// ===== 带土三次完美虚化 · 树刺爆发 =====
 export function summonRoots(target) {
   if (perfectShield(target) || target.respawnTimer > 0) return;
   const base = surfaceBelow(target.x, target.y) ?? 0;
@@ -196,7 +217,6 @@ export function summonRoots(target) {
   addCallout(target, `树刺 +${addPct}% · 易伤`, '#ffe1b3', 1.0);
 }
 
-// ===== 水门金光防反 & 带土神威虚化反制 =====
 export function counterPhase(p) {
   if (p.action === 'goldRush') {
     p.action = 'goldGuard';
@@ -242,14 +262,13 @@ export function counterPhase(p) {
   return true;
 }
 
-// ===== 炮弹出膛冲量 + 抛物线仰角击飞物理赋初速 ("被冲飞 / 被抛出去") =====
+// ===== 炮弹出膛冲量 + 抛物线仰角击飞物理赋初速（融合暴走/疯狗倍率、血月失重与冰雪暴风雪） =====
 export function applyImpact(defender, effPower, dir, hopHeight = 0, liftY = 0, strong = false, options = {}) {
   defender.ramFlight = false;
   defender.kbShatter = null;
   defender.ritualPush = !!options.transfer;
 
-  // 疾风剑客风盾减伤 55% 击飞冲量
-  const hasWindShield = defender.windCharge >= 10 && !options.ignoreDefense;
+  const hasWindShield = defender.windCharge >= 10 && !options.ignoreDefense && !options.smgHit;
   if (hasWindShield) {
     effPower *= 0.45;
     defender.windCharge = 0;
@@ -269,30 +288,50 @@ export function applyImpact(defender, effPower, dir, hopHeight = 0, liftY = 0, s
 
   const pct = Math.max(0, options.preHitPct ?? defender.knockbackPercent);
   const pctRatio = pct / 100;
+  const phaseMult = isMadDog() ? 1.52 : isBerserk() ? 1.26 : 1.0;
 
   const phys = calcJumpPhysics(defender.baseJumpHeight, defender.baseJumpDuration);
-  defender.kbGravity = phys.g * 0.92;
+  const gravMult = state.eclipseActive ? 0.62 : 0.92;
+  defender.kbGravity = phys.g * gravMult;
+
+  if (options.smgHit) {
+    // 冲锋枪高频连射压制：短促连续水平推击，哒哒哒一路把对手扫向台边悬崖！
+    defender.kbVx = ((dir || 1) * (16.5 + pctRatio * 14.5) + state.blizzardDir * 5) * phaseMult;
+    defender.vy = Math.max(defender.vy, 3.8 + pctRatio * 1.4);
+    defender.hitstunTimer = 0.12;
+    defender.hitShake = 0.045;
+    defender.squash = 0.18;
+    defender.jumpsLeft = Math.max(1, defender.jumpsLeft);
+    defender.launchAxis = null;
+    defender.hitProtection = true;
+    defender.invulnTimer = 0.025;
+    spawnSmoke(defender.x, defender.y, 2, {
+      offsetY: -44,
+      size: 7,
+      speed: 55,
+      duration: 0.22,
+      color: '#fff4c8',
+    });
+    return;
+  }
 
   if (options.transfer) {
-    // 飞段圈内自刺传伤：短硬直受控外推，方便连刺逼出圈或叠满 220% 斩杀
     defender.kbVx = (dir || 1) * (15 + pctRatio * 13);
     defender.vy = Math.max(defender.vy, 6.2);
     defender.hitstunTimer = 0.14;
     defender.hitShake = 0.05;
   } else {
-    // 炮弹出膛式非线性缩放：高百分比下爆发极高初速，拉出完美大抛物线飞向死线
     const scale = 1 + pctRatio * 1.35 + pctRatio * pctRatio * 0.34;
     const powerTerm = 0.55 + 0.52 * effPower;
-    const launchSpeed = 16.5 * powerTerm * scale;
+    const launchSpeed = 16.5 * powerTerm * scale * phaseMult;
 
     if (options.launchAxis) {
-      // 爆爆等径向爆炸矢量击飞
       const ax = options.launchAxis;
-      defender.kbVx = ax.x * launchSpeed * 1.04;
+      defender.kbVx = ax.x * launchSpeed * 1.04 + state.blizzardDir * 6.5;
       defender.vy = ax.y * launchSpeed * 0.78 + 7.5;
     } else {
       const angle = strong ? KB_LAUNCH_ANGLE + 0.06 : KB_LAUNCH_ANGLE;
-      defender.kbVx = (dir || 1) * launchSpeed * Math.cos(angle);
+      defender.kbVx = (dir || 1) * launchSpeed * Math.cos(angle) + state.blizzardDir * 6.5;
       const naturalLift = launchSpeed * Math.sin(angle);
       if (liftY > 0) {
         defender.vy = Math.max(naturalLift, liftY + pctRatio * 4.5);
@@ -311,20 +350,18 @@ export function applyImpact(defender, effPower, dir, hopHeight = 0, liftY = 0, s
     defender.hitShake = strong || launchSpeed > 52 ? 0.095 : 0.045;
   }
 
-  // 受击挤压形变 + 至少返还 1 次空中救命二段跳机会！
   defender.squash = 0.32;
   defender.jumpsLeft = Math.max(1, defender.jumpsLeft);
   defender.launchAxis = null;
   defender.hitProtection = true;
-  defender.invulnTimer = INVULN_DURATION;
+  defender.invulnTimer = options.laserHit ? 0.075 : INVULN_DURATION;
 
-  // 爆开第一团受击白烟
   spawnSmoke(defender.x, defender.y, strong ? 7 : 4, {
     offsetY: -42,
     size: strong ? 16 : 11,
     speed: strong ? 110 : 68,
     duration: 0.38,
-    color: '#fff9ee',
+    color: options.laserHit ? '#ffd6ec' : '#fff9ee',
   });
 }
 
@@ -338,6 +375,7 @@ export function resolveValidHit(attacker, defender, baseDist, dir, options = {})
   } = options;
 
   if (
+    !defender ||
     defender.respawnTimer > 0 ||
     ['held', 'carry'].includes(defender.action) ||
     state.phase !== 'playing' ||
@@ -346,33 +384,9 @@ export function resolveValidHit(attacker, defender, baseDist, dir, options = {})
     return false;
   }
 
-  // 脉冲反震盾空投道具：抵消一次攻击并把近身攻击者震飞
-  if (defender.pulseShieldTimer > 0 && !ignoreDefense) {
-    defender.pulseShieldTimer = 0;
-    sfx.block();
-    playTone('triangle', 920, 280, 0.22, 0.11);
-    addBlastRing({
-      x: gridToScreenX(defender.x),
-      y: gridToScreenY(defender.y) - 46,
-      radius: 16,
-      maxRadius: 4.0 * CELL,
-      duration: 0.32,
-      color: '#68e4ff',
-    });
-    addCallout(defender, '脉冲反震！', '#68e4ff', 0.8);
-    if (
-      attacker &&
-      Math.hypot(attacker.x - defender.x, attacker.y - defender.y) <= 4.4 &&
-      !perfectShield(attacker) &&
-      !skillArmor(attacker)
-    ) {
-      const pushDir = Math.sign(attacker.x - defender.x) || -(dir || 1);
-      applyImpact(attacker, 2.1, pushDir, 0, 4.0, true, { preHitPct: attacker.knockbackPercent * 0.45 });
-    }
-    return false;
-  }
+  const atkMult = attacker ? attacker.attackDistMult : 1.0;
 
-  if (skillArmor(defender)) {
+  if (skillArmor(defender) && !ignoreDefense) {
     if (defender.action === 'windPunch') {
       defender.knockbackPercent += hitGain(Math.round(HIT_PERCENT * 0.5));
       gainGrit(defender, Math.max(0.95, baseDist * 0.65));
@@ -381,10 +395,9 @@ export function resolveValidHit(attacker, defender, baseDist, dir, options = {})
     return false;
   }
 
-  // 艾克·dio 三环时停期间蓄积合并爆发能量
   if (defender.action === 'pinned') {
     if (defender.pinnedHitCooldown > 0) return false;
-    const addEnergy = baseDist * attacker.attackDistMult * defender.kbTakenMult;
+    const addEnergy = baseDist * atkMult * defender.kbTakenMult;
     reflectRitual(attacker, defender);
     defender.pinnedTimer = Math.max(0, defender.pinnedTimer - STOP_HIT_COST);
     defender.pinnedEnergy = Math.min(BASE_KNOCKBACK_LIMIT, defender.pinnedEnergy + addEnergy);
@@ -397,22 +410,22 @@ export function resolveValidHit(attacker, defender, baseDist, dir, options = {})
     return true;
   }
 
-  // 飞段开领域期间：无视普通击退保护（仍尊重技能无敌/重生无敌和反制）
-  const inRitual = attacker.charId === 'ritual' && ritualMode(attacker);
+  const inRitual = attacker && attacker.charId === 'ritual' && ritualMode(attacker);
+  const rapidWeapon = (options.smgHit || options.laserHit) && defender.hitProtection && !defender.respawnShield;
   const chain =
-    defender.hitProtection && !defender.respawnShield && (inRitual || (options.transfer && linked(attacker, defender)));
+    rapidWeapon ||
+    (defender.hitProtection && !defender.respawnShield && (inRitual || (options.transfer && attacker && linked(attacker, defender))));
   if ((defender.invulnTimer > 0 && !chain) || counterPhase(defender)) return false;
 
-  // 飞段 220% 领域咒术斩杀！
-  // 若敌方仅剩最后 1 命（或处于训练场）：播放专属全屏斩杀演出；若敌方还有 2~3 命：当场猩红爆血处决扣 1 命！
   if (
+    attacker &&
     attacker.charId === 'ritual' &&
     options.transfer &&
     defender.knockbackPercent >= RITUAL_KO &&
     linked(attacker, defender) &&
     defender.windCharge < 10
   ) {
-    if (defender.lives <= 1 || state.training) {
+    if (defender.lives <= 1 || isMadDog() || state.training) {
       state.ritualKO = { winner: attacker.id, value: defender.knockbackPercent, t: 0 };
       state.phase = 'ritualFinish';
       state.hitFreeze = state.shakeTimer = 0;
@@ -420,7 +433,6 @@ export function resolveValidHit(attacker, defender, baseDist, dir, options = {})
       playTone('sine', 175, 36, 0.54, 0.15);
       return true;
     }
-    // 多命途中瞬发处决当前一命
     addBlastRing({
       x: gridToScreenX(defender.x),
       y: gridToScreenY(defender.y) - 46,
@@ -434,17 +446,22 @@ export function resolveValidHit(attacker, defender, baseDist, dir, options = {})
     return true;
   }
 
-  const stop = attacker.charId === 'echo' && !state.timeStop && ++defender.echoMarks >= ECHO_PASSIVE_HITS;
+  const stop =
+    attacker &&
+    attacker.charId === 'echo' &&
+    !options.smgHit &&
+    !options.laserHit &&
+    !state.timeStop &&
+    ++defender.echoMarks >= ECHO_PASSIVE_HITS;
   const bonusDist = stop ? ECHO_PASSIVE_BONUS : 0;
   state.validHits += 1;
 
   const preHitPct = defender.knockbackPercent;
-  const rawPower = (baseDist + bonusDist) * attacker.attackDistMult * defender.kbTakenMult;
+  const rawPower = (baseDist + bonusDist) * atkMult * defender.kbTakenMult;
   const effPower = Math.min(rawPower, options.waveLimit ?? BASE_KNOCKBACK_LIMIT);
   const armored = defender.baituBuffTimer > 0;
-  const hadWindShield = defender.windCharge >= 10 && !ignoreDefense;
+  const hadWindShield = defender.windCharge >= 10 && !ignoreDefense && !options.smgHit;
 
-  // 立即结算受击百分比，HUD 实时跳字反馈
   if (!options.noPercent) {
     if (options.transfer) {
       damageFloor(defender.x, defender.y, 1);
@@ -458,6 +475,8 @@ export function resolveValidHit(attacker, defender, baseDist, dir, options = {})
       defender.knockbackPercent += gain;
       if (options.ramPower != null) {
         addCallout(defender, `重卡冲撞 +${gain}%`, '#ffcf57', 0.65);
+      } else if (options.laserHit) {
+        addCallout(defender, `激光灼穿 +${gain}%`, '#ff70b8', 0.45);
       }
     }
   }
@@ -469,6 +488,8 @@ export function resolveValidHit(attacker, defender, baseDist, dir, options = {})
       transfer: options.transfer,
       ignoreDefense,
       launchAxis: options.launchAxis,
+      smgHit: options.smgHit,
+      laserHit: options.laserHit,
     });
     if (options.ramPower != null) {
       defender.ramFlight = true;
@@ -490,13 +511,14 @@ export function resolveValidHit(attacker, defender, baseDist, dir, options = {})
     }
   }
 
-  if (options.basic && skillOf(attacker) === 'nail' && !options.flash) {
+  if (attacker && options.basic && skillOf(attacker) === 'nail' && !options.flash) {
     if (attacker.markUntil <= state.globalTime) attacker.marks = 0;
     attacker.marks = Math.min(3, (attacker.marks || 0) + 1);
     attacker.markUntil = state.globalTime + 4.5;
     addCallout(attacker, `飞雷神印 ${attacker.marks}/3`, '#ffe066', 0.5);
   }
   if (
+    attacker &&
     options.basic &&
     attacker.charId === 'bellows' &&
     !attacker.awake &&
@@ -507,10 +529,10 @@ export function resolveValidHit(attacker, defender, baseDist, dir, options = {})
     addCallout(attacker, '再按攻击 · 弹射近身', '#ffe1a4', 0.52);
   }
 
-  reflectRitual(attacker, defender);
-  gainGrit(defender, options.transfer ? 1.45 : Math.max(0.8, baseDist * 0.7));
+  if (attacker) reflectRitual(attacker, defender);
+  gainGrit(defender, options.transfer ? 1.45 : Math.max(0.55, baseDist * 0.7));
 
-  if (options.ritualStrike && skillOf(attacker) === 'ritual' && !attacker.ritualLeft) {
+  if (attacker && options.ritualStrike && skillOf(attacker) === 'ritual' && !attacker.ritualLeft) {
     if (attacker.ritualMark !== defender.id) addCallout(defender, '邪神咒印！', '#ffd7bd', 0.6);
     attacker.ritualMark = defender.id;
   }
@@ -519,7 +541,19 @@ export function resolveValidHit(attacker, defender, baseDist, dir, options = {})
     defender.hitProtection = false;
   }
 
-  // 动态分级顿帧 (Hitstop)：百分比与威力越高，打击顿帧越扎实过瘾
+  if (options.smgHit) {
+    state.hitFreeze = Math.max(state.hitFreeze, 0.008);
+    sfx.hit();
+    return true;
+  }
+  if (options.laserHit) {
+    state.hitFreeze = Math.max(state.hitFreeze, 0.016);
+    state.shakeAmp = Math.max(state.shakeAmp, 8.5);
+    state.shakeTimer = Math.max(state.shakeTimer, 0.12);
+    sfx.heavy();
+    return true;
+  }
+
   const heavyFeel = isGrabThrow || ignoreDefense || effPower >= 2.4 || preHitPct >= 150;
   state.hitFreeze = heavyFeel ? Math.min(0.088, 0.048 + preHitPct * 0.00018) : 0.028;
   if (heavyFeel) {
@@ -535,35 +569,110 @@ export function resolveValidHit(attacker, defender, baseDist, dir, options = {})
   return true;
 }
 
-// ===== 空投武器：轰天火箭弹与黏性定时雷 =====
+// ===== 空投神装 1：暴风冲锋枪协同连射弹幕 =====
+export function queueSmgBurst(p) {
+  if (p.smgTimer > 0) {
+    p.smgBurstLeft = SMG_BURST_COUNT;
+    p.smgShotWait = 0;
+  }
+}
+
+export function fireSmgBullet(p, opponent) {
+  const dx = opponent && opponent.respawnTimer <= 0 ? opponent.x - p.x : p.facing * 8;
+  const dy = opponent && opponent.respawnTimer <= 0 ? opponent.y + 1.15 - (p.y + 1.32) : 0;
+  let baseAngle = p.facing > 0 ? 0 : Math.PI;
+  if (opponent && opponent.respawnTimer <= 0 && dx * p.facing > 0) {
+    const raw = Math.atan2(dy, Math.abs(dx));
+    const clamped = Math.max(-0.22, Math.min(0.22, raw));
+    baseAngle = p.facing > 0 ? clamped : Math.PI - clamped;
+  }
+  const spread = (Math.random() - 0.5) * 0.095;
+  const ang = baseAngle + spread;
+  const speed = 44;
+  const mx = p.x + p.facing * 1.15;
+  const my = p.y + 1.32 + (Math.random() - 0.5) * 0.18;
+
+  state.bullets.push({
+    owner: p.id,
+    x: mx,
+    y: my,
+    prevX: mx,
+    prevY: my,
+    vx: Math.cos(ang) * speed,
+    vy: Math.sin(ang) * speed,
+    life: 1.05,
+  });
+
+  if (!grounded(p)) {
+    p.airVx -= p.facing * 0.75;
+  }
+  spawnSmoke(mx, my, 1, {
+    offsetY: 0,
+    size: 6,
+    speed: 40,
+    duration: 0.14,
+    color: '#ffe484',
+    alpha: 0.85,
+  });
+  sfx.smgShot();
+}
+
+// ===== 空投神装 2：三联装扇形毁灭火箭重炮 =====
 export function fireRocket(p, opponent) {
   if (p.rocketShots <= 0) return false;
   p.rocketShots--;
-  autoAimFacing(p, opponent, 18, 6);
+  autoAimFacing(p, opponent, 22, 7);
   const dx = opponent.x - p.x;
-  const dy = opponent.y + 1.0 - (p.y + 1.2);
+  const dy = opponent.y + 1.0 - (p.y + 1.25);
   let aimAngle = p.facing > 0 ? 0 : Math.PI;
   if (opponent.respawnTimer <= 0 && dx * p.facing > 0) {
     const rawAng = Math.atan2(dy, Math.abs(dx));
-    const clamped = Math.max(-0.38, Math.min(0.38, rawAng));
+    const clamped = Math.max(-0.34, Math.min(0.34, rawAng));
     aimAngle = p.facing > 0 ? clamped : Math.PI - clamped;
   }
-  const speed = 29;
-  state.projectiles.push({
-    owner: p.id,
-    x: p.x + p.facing * 1.1,
-    y: p.y + 1.3,
-    vx: Math.cos(aimAngle) * speed,
-    vy: Math.sin(aimAngle) * speed,
-    angle: aimAngle,
-    life: 1.05,
-    smokeTick: 0,
-  });
-  // 开火后坐力小跳反馈
-  if (!grounded(p)) p.airVx -= p.facing * 3.5;
+
+  const speed = 31;
+  for (const offset of [-0.17, 0, 0.17]) {
+    const ang = aimAngle + offset;
+    state.projectiles.push({
+      owner: p.id,
+      x: p.x + p.facing * 1.15,
+      y: p.y + 1.32,
+      vx: Math.cos(ang) * speed,
+      vy: Math.sin(ang) * speed,
+      angle: ang,
+      life: 1.15,
+      smokeTick: 0,
+    });
+  }
+  if (!grounded(p)) p.airVx -= p.facing * 4.5;
+  state.shakeAmp = Math.max(state.shakeAmp, 6);
+  state.shakeTimer = Math.max(state.shakeTimer, 0.12);
   sfx.rocketFire();
-  addCallout(p, p.rocketShots > 0 ? `火箭发射！(剩${p.rocketShots}发)` : '火箭发射！', '#ff8c5a', 0.65);
+  addCallout(p, p.rocketShots > 0 ? `三联重炮齐射！(剩${p.rocketShots}轮)` : '三联重炮齐射！！', '#ff8542', 0.72);
   return true;
+}
+
+// ===== 空投神装 3：天降正义 · 爆爆毁灭地毯式轰炸 =====
+export function spawnAirstrike(picker, foe) {
+  const center = foe && foe.respawnTimer <= 0 ? foe.x : -picker.x * 0.6;
+  const count = 7;
+  for (let i = 0; i < count; i++) {
+    const offset = (i - (count - 1) / 2) * 3.6 + (Math.random() - 0.5) * 1.2;
+    const bx = Math.max(-25, Math.min(25, center + offset));
+    state.airstrikeBombs.push({
+      owner: picker.id,
+      isLava: false,
+      x: bx,
+      // 直接从镜头可视高空 (y=13.5..18.5) 呼啸降落，确保入眼即见漫天轰炸机群！
+      y: 13.8 + (i % 4) * 1.35,
+      vy: -11.5,
+      landed: false,
+      targetY: surfaceBelow(bx, 14) ?? 0,
+      fuse: 0.65 + (i % 3) * 0.14,
+      smokeTick: 0,
+    });
+  }
 }
 
 export function throwStickyBomb(p, opponent) {
@@ -587,28 +696,85 @@ function explodeRocket(proj) {
   const owner = state.players[proj.owner];
   const foe = state.players[1 - proj.owner];
   sfx.rocketBoom();
-  state.shakeAmp = Math.max(state.shakeAmp, 10);
+  state.shakeAmp = Math.max(state.shakeAmp, 11);
   state.shakeTimer = Math.max(state.shakeTimer, 0.22);
   damageFloor(proj.x, proj.y, 2);
-  damageFloor(proj.x - 1, proj.y, 1);
-  damageFloor(proj.x + 1, proj.y, 1);
-  for (const [col, r] of [['#ff7b47', 118], ['#ffe89e', 82], ['#ffffff', 46]]) {
+  damageFloor(proj.x - 1, proj.y, 2);
+  damageFloor(proj.x + 1, proj.y, 2);
+  for (const [col, r] of [['#ff762e', 132], ['#ffe89e', 90], ['#ffffff', 50]]) {
     addBlastRing({
       x: gridToScreenX(proj.x),
       y: gridToScreenY(proj.y),
-      radius: 14,
+      radius: 16,
       maxRadius: r,
       duration: 0.32,
       color: col,
     });
   }
-  spawnSmoke(proj.x, proj.y, 8, { offsetY: 0, size: 16, speed: 120, duration: 0.44, color: '#ffd9b3' });
-  if (foe && foe.respawnTimer <= 0 && Math.hypot(foe.x - proj.x, foe.y + 1.1 - proj.y) <= 4.1) {
+  spawnSmoke(proj.x, proj.y, 8, { offsetY: 0, size: 17, speed: 128, duration: 0.44, color: '#ffd9b3' });
+  if (foe && foe.respawnTimer <= 0 && Math.hypot(foe.x - proj.x, foe.y + 1.1 - proj.y) <= 4.4) {
     const pushDir = Math.sign(foe.x - proj.x) || Math.sign(proj.vx) || 1;
-    resolveValidHit(owner, foe, 3.2, pushDir, {
+    resolveValidHit(owner, foe, 3.35, pushDir, {
       percentGain: 34,
-      liftY: 6.5,
+      liftY: 7.2,
     });
+  }
+}
+
+function explodeAirstrikeBomb(b) {
+  sfx.rocketBoom();
+  state.shakeAmp = Math.max(state.shakeAmp, b.isLava ? 8 : 12);
+  state.shakeTimer = Math.max(state.shakeTimer, 0.22);
+
+  // 毁灭空袭与火山火球猛烈轰碎落点地形
+  const centerTile = state.tiles.find(
+    t => !t.broken && Math.abs(t.y - b.y) < 0.4 && b.x >= t.left - 0.5 && b.x <= t.right + 0.5
+  );
+  if (centerTile && !b.isLava) {
+    breakTile(centerTile);
+  } else {
+    damageFloor(b.x, b.y, 2);
+  }
+  damageFloor(b.x - 1.2, b.y, b.isLava ? 1 : 2);
+  damageFloor(b.x + 1.2, b.y, b.isLava ? 1 : 2);
+
+  const ringCols = b.isLava
+    ? [['#ff6d2e', 112], ['#ffd57e', 72]]
+    : [['#ff4252', 148], ['#ffb84d', 102], ['#fff7cc', 56]];
+  for (const [col, r] of ringCols) {
+    addBlastRing({
+      x: gridToScreenX(b.x),
+      y: gridToScreenY(b.y),
+      radius: 16,
+      maxRadius: r,
+      duration: 0.34,
+      color: col,
+    });
+  }
+  spawnSmoke(b.x, b.y, 8, {
+    offsetY: -8,
+    size: 16,
+    speed: 124,
+    duration: 0.42,
+    color: b.isLava ? '#ffb77c' : '#ffd5c8',
+  });
+
+  const radius = b.isLava ? 3.6 : 4.8;
+  for (const pl of state.players) {
+    if (pl.respawnTimer > 0) continue;
+    // 玩家捡到的爆爆毁灭空袭只炸敌方，绝不误伤拾取者自己！火山自然火球则无差别轰炸
+    if (!b.isLava && pl.id === b.owner) continue;
+    const dx = pl.x - b.x;
+    const dy = pl.y + 1.0 - b.y;
+    const d = Math.hypot(dx, dy);
+    if (d <= radius) {
+      const axis = d < 0.1 ? { x: pl.id ? 1 : -1, y: 0.85 } : { x: dx / d, y: Math.max(0.35, dy / d) };
+      const owner = b.owner >= 0 ? state.players[b.owner] : null;
+      resolveValidHit(owner, pl, b.isLava ? 2.6 : 3.4, Math.sign(axis.x) || 1, {
+        launchAxis: axis,
+        percentGain: b.isLava ? 26 : 38,
+      });
+    }
   }
 }
 
@@ -616,7 +782,7 @@ export function updateProjectiles(dt) {
   if (state.timeStop) return;
   const st = currentStage();
 
-  // 1. 火箭弹飞行与爆炸
+  // 1. 三联装重型火箭弹飞行与爆炸
   for (let i = state.projectiles.length - 1; i >= 0; i--) {
     const pr = state.projectiles[i];
     pr.life -= dt;
@@ -624,16 +790,16 @@ export function updateProjectiles(dt) {
     pr.y += pr.vy * dt;
     pr.smokeTick -= dt;
     if (pr.smokeTick <= 0) {
-      pr.smokeTick = 0.025;
-      spawnSmoke(pr.x, pr.y, 1, { offsetY: 0, size: 9, speed: 22, duration: 0.28, color: '#ffe5c4' });
+      pr.smokeTick = 0.024;
+      spawnSmoke(pr.x, pr.y, 1, { offsetY: 0, size: 9, speed: 22, duration: 0.26, color: '#ffe0b5' });
     }
     const foe = state.players[1 - pr.owner];
     const hitFoe =
       foe &&
       foe.respawnTimer <= 0 &&
       !['held', 'carry'].includes(foe.action) &&
-      Math.abs(foe.x - pr.x) <= 1.5 &&
-      Math.abs(foe.y + 1.25 - pr.y) <= 1.75;
+      Math.abs(foe.x - pr.x) <= 1.55 &&
+      Math.abs(foe.y + 1.25 - pr.y) <= 1.8;
     const floor = surfaceBelow(pr.x, pr.y + 0.35);
     const hitFloor = floor !== undefined && pr.y <= floor + 0.25 && pr.vy <= 1.5;
 
@@ -643,94 +809,90 @@ export function updateProjectiles(dt) {
     }
   }
 
-  // 2. 黏性定时雷抛物线、附着传雷与倒计时引爆
+  // 2. 暴风冲锋枪高频曳光弹幕
+  for (let i = state.bullets.length - 1; i >= 0; i--) {
+    const bl = state.bullets[i];
+    bl.life -= dt;
+    bl.prevX = bl.x;
+    bl.prevY = bl.y;
+    bl.x += bl.vx * dt;
+    bl.y += bl.vy * dt;
+
+    const owner = state.players[bl.owner];
+    const foe = state.players[1 - bl.owner];
+    const minX = Math.min(bl.prevX, bl.x) - 0.7;
+    const maxX = Math.max(bl.prevX, bl.x) + 0.7;
+    const hitFoe =
+      foe &&
+      foe.respawnTimer <= 0 &&
+      !['held', 'carry'].includes(foe.action) &&
+      foe.x >= minX &&
+      foe.x <= maxX &&
+      Math.abs(foe.y + 1.25 - bl.y) <= 1.55;
+
+    if (hitFoe) {
+      const dir = Math.sign(bl.vx) || 1;
+      resolveValidHit(owner, foe, 1.05, dir, {
+        percentGain: 8,
+        smgHit: true,
+      });
+      state.bullets.splice(i, 1);
+      continue;
+    }
+
+    if (bl.life <= 0 || bl.x < st.blastLeft || bl.x > st.blastRight) {
+      state.bullets.splice(i, 1);
+    }
+  }
+
+  // 3. 天降爆爆毁灭空袭 & 火山熔岩火球
+  for (let i = state.airstrikeBombs.length - 1; i >= 0; i--) {
+    const b = state.airstrikeBombs[i];
+    if (!b.landed) {
+      const prevY = b.y;
+      b.y += b.vy * dt;
+      b.vy = Math.max(-18.5, b.vy - 8.5 * dt);
+      b.smokeTick -= dt;
+      if (b.smokeTick <= 0) {
+        b.smokeTick = 0.035;
+        spawnSmoke(b.x, b.y, 1, {
+          offsetY: 0,
+          size: 8,
+          speed: 26,
+          duration: 0.25,
+          color: b.isLava ? '#ff944d' : '#ff6b78',
+        });
+      }
+      const land = surfaceBelow(b.x, prevY);
+      if (land !== undefined && b.y <= land) {
+        b.y = land;
+        b.vy = 0;
+        b.landed = true;
+        if (b.isLava) {
+          // 熔岩火球触地即爆！
+          explodeAirstrikeBomb(b);
+          state.airstrikeBombs.splice(i, 1);
+          continue;
+        }
+        playTone('square', 820, 1160, 0.06, 0.05);
+      } else if (b.y < st.blastBottom) {
+        state.airstrikeBombs.splice(i, 1);
+        continue;
+      }
+    } else {
+      b.fuse -= dt;
+      if (b.fuse <= 0) {
+        explodeAirstrikeBomb(b);
+        state.airstrikeBombs.splice(i, 1);
+      }
+    }
+  }
+
+  // 4. 黏性定时雷兼容队列
   for (let i = state.stickyBombs.length - 1; i >= 0; i--) {
     const sb = state.stickyBombs[i];
     sb.timer -= dt;
-    sb.passCooldown = Math.max(0, sb.passCooldown - dt);
-    sb.beepTick -= dt;
-    if (sb.beepTick <= 0) {
-      sb.beepTick = Math.max(0.1, sb.timer * 0.22);
-      playTone('square', 960, 1180, 0.045, 0.045);
-    }
-
-    if (sb.stuckTo !== null) {
-      const host = state.players[sb.stuckTo];
-      if (!host || host.respawnTimer > 0) {
-        state.stickyBombs.splice(i, 1);
-        continue;
-      }
-      sb.x = host.x;
-      sb.y = host.y + 1.65;
-      // 贴近另一名玩家可把定时雷“传”过去！
-      const other = state.players[1 - sb.stuckTo];
-      if (
-        sb.passCooldown <= 0 &&
-        other &&
-        other.respawnTimer <= 0 &&
-        Math.abs(other.x - host.x) <= 1.2 &&
-        Math.abs(other.y - host.y) <= 1.6
-      ) {
-        sb.stuckTo = other.id;
-        sb.passCooldown = 0.55;
-        addCallout(other, '定时雷粘身！！', '#ffcc4d', 0.65);
-        sfx.grab();
-      }
-    } else {
-      const beforeY = sb.y;
-      sb.vy -= 28 * dt;
-      sb.x += sb.vx * dt;
-      sb.y += sb.vy * dt;
-      const floor = surfaceBelow(sb.x, beforeY);
-      if (sb.vy <= 0 && floor !== undefined && sb.y <= floor + 0.2) {
-        sb.y = floor + 0.2;
-        sb.vy = Math.abs(sb.vy) * 0.35;
-        sb.vx *= 0.55;
-        if (sb.vy < 1.5) sb.vy = 0;
-      }
-      const foe = state.players[1 - sb.owner];
-      if (
-        foe &&
-        foe.respawnTimer <= 0 &&
-        Math.abs(foe.x - sb.x) <= 1.45 &&
-        Math.abs(foe.y + 1.2 - sb.y) <= 1.75
-      ) {
-        sb.stuckTo = foe.id;
-        sb.passCooldown = 0.55;
-        addCallout(foe, '被粘上定时雷！', '#ffcc4d', 0.8);
-        sfx.grab();
-      }
-    }
-
     if (sb.timer <= 0) {
-      sfx.rocketBoom();
-      state.shakeAmp = Math.max(state.shakeAmp, 11);
-      state.shakeTimer = Math.max(state.shakeTimer, 0.24);
-      damageFloor(sb.x, sb.y, 2);
-      for (const [col, r] of [['#ffcc4d', 128], ['#ff6842', 92]]) {
-        addBlastRing({
-          x: gridToScreenX(sb.x),
-          y: gridToScreenY(sb.y),
-          radius: 14,
-          maxRadius: r,
-          duration: 0.34,
-          color: col,
-        });
-      }
-      spawnSmoke(sb.x, sb.y, 9, { offsetY: 0, size: 16, speed: 130, duration: 0.45, color: '#ffe9b8' });
-      for (const pl of state.players) {
-        if (pl.respawnTimer > 0) continue;
-        // 优先炸被粘住的人与敌方；若爆炸时投掷者贴得极近也会被轻微弹起
-        const dist = Math.hypot(pl.x - sb.x, pl.y + 1.1 - sb.y);
-        if (pl.id === sb.stuckTo || (pl.id !== sb.owner && dist <= 4.2)) {
-          const owner = state.players[sb.owner];
-          const dir = Math.sign(pl.x - owner.x) || 1;
-          resolveValidHit(owner, pl, 3.5, dir, {
-            percentGain: 40,
-            liftY: 8.2,
-          });
-        }
-      }
       state.stickyBombs.splice(i, 1);
     }
   }

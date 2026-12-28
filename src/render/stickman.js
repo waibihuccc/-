@@ -182,6 +182,14 @@ export function drawStick(p, x, y, scale = 1) {
       near = [9, p.actionTimer < 0.22 ? -34 : 39];
       far = [-32, -15];
       break;
+    case 'laserBeam':
+      lean = -10;
+      drop = 8;
+      back = [-24, -6];
+      front = [18, -10];
+      far = [26, -6];
+      near = [32, -4];
+      break;
     case 'drum':
       lean = -6;
       drop = 8 * Math.abs(Math.sin(p.actionTimer * 18));

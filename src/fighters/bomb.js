@@ -1,11 +1,10 @@
-// ===== 爆爆 (bomb) 专属模块：炸弹机器人部署（支持空中投放）、连锁爆跳与地形轰炸 =====
-import { CELL, HIT_PERCENT } from '../config/constants.js';
+// ===== 爆爆 (bomb) 专属模块：炸弹机器人部署（支持空中投放 + 空投三联火箭协同）、连锁爆跳与地形轰炸 =====
+import { CELL } from '../config/constants.js';
 import {
   state,
   justPressed,
   currentStage,
   bombRules,
-  hitGain,
   finishCopy,
   gridToScreenX,
   gridToScreenY,
@@ -14,7 +13,7 @@ import {
 } from '../core/state.js';
 import { sfx, playTone } from '../core/audio.js';
 import { surfaceBelow, damageFloor, breakTile } from '../core/stage.js';
-import { resolveValidHit } from '../core/combat.js';
+import { resolveValidHit, fireRocket, queueSmgBurst } from '../core/combat.js';
 import { getActiveJumpPhysics } from '../core/physics.js';
 
 export function fallDevice(b, dt) {
@@ -147,19 +146,17 @@ export function handleBombInput(p, opponent, free) {
   if (!free) return false;
   const k = p.keys;
   if (p.charId === 'bomb') {
-    // 地面或半空均可按攻击键投下炸弹机器人，立体浮岛轰炸更丝滑！
-    if (
-      !justPressed.has(k.skill) &&
-      justPressed.has(k.attack) &&
-      p.stock > 0 &&
-      p.bots.length < bombRules().limit &&
-      p.deployWait <= 0
-    ) {
-      p.respawnShield = false;
-      p.stock--;
-      p.deployWait = bombRules().deploy;
-      p.bots.push({ x: p.x, y: p.y, vy: 0 });
-      playTone('triangle', 380, 880, 0.09, 0.07);
+    if (!justPressed.has(k.skill) && justPressed.has(k.attack)) {
+      // 爆爆同样支持按普攻触发空投冲锋枪与三联火箭炮
+      if (p.smgTimer > 0) queueSmgBurst(p);
+      if (p.rocketShots > 0) fireRocket(p, opponent);
+      if (p.stock > 0 && p.bots.length < bombRules().limit && p.deployWait <= 0) {
+        p.respawnShield = false;
+        p.stock--;
+        p.deployWait = bombRules().deploy;
+        p.bots.push({ x: p.x, y: p.y, vy: 0 });
+        playTone('triangle', 380, 880, 0.09, 0.07);
+      }
     }
     if (justPressed.has(k.skill)) {
       p.respawnShield = false;
@@ -170,7 +167,6 @@ export function handleBombInput(p, opponent, free) {
       detonate(p, opponent);
     }
   }
-  // 塞拉斯复制到爆爆技能时：抛出一台即刻起爆机器人
   if (p.borrowed === 'bomb' && justPressed.has(k.skill)) {
     p.respawnShield = false;
     p.bots.push({ x: p.x + p.facing * 2.2, y: p.y, vy: 0 });

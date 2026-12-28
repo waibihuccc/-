@@ -282,16 +282,60 @@ export function drawBackground() {
   const id = state.world;
   const t = state.globalTime;
   ctx.drawImage(landscape(id), 0, 0);
+
+  // 血月低重力月蚀潮汐：天幕绽放妖异猩红月蚀光晕与上浮血雾微粒
+  if (id === 2 && state.eclipseActive) {
+    ctx.save();
+    const pulse = 0.75 + 0.25 * Math.sin(t * 4.5);
+    const halo = ctx.createRadialGradient(888, 174, 42, 888, 174, 340);
+    halo.addColorStop(0, `rgba(255, 56, 92, ${0.36 * pulse})`);
+    halo.addColorStop(0.45, `rgba(176, 36, 112, ${0.22 * pulse})`);
+    halo.addColorStop(1, 'rgba(60, 12, 54, 0)');
+    ctx.fillStyle = halo;
+    ctx.fillRect(0, 0, W, H);
+    ctx.strokeStyle = `rgba(255, 110, 145, ${0.55 * pulse})`;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(888, 174, 108 + Math.sin(t * 3) * 6, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
   if (state.timeStop) return;
   ctx.save();
   const ash = id === 1 || id === RUSH_WORLD;
+  const wind = id === 0 ? state.blizzardDir : 0;
+
+  // 极地暴风雪触发时：漫天高速横向风雪流线
+  if (wind !== 0) {
+    ctx.save();
+    ctx.strokeStyle = 'rgba(225, 248, 255, 0.48)';
+    ctx.lineCap = 'round';
+    for (let i = 0; i < 48; i++) {
+      const len = 65 + (i % 5) * 28;
+      const spd = 920 + (i % 7) * 140;
+      const rawX = (i * 197 + t * spd * wind) % (W + 240);
+      const sx = rawX < -120 ? rawX + W + 240 : rawX;
+      const sy = ((i * 139 + t * 140) % (H + 60)) - 30;
+      ctx.lineWidth = i % 3 === 0 ? 2.6 : 1.4;
+      ctx.beginPath();
+      ctx.moveTo(sx, sy);
+      ctx.lineTo(sx - wind * len, sy - 10);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
   for (let i = 0; i < (ash ? 65 : 105); i++) {
     const period = H + 80;
     const y = ((i * 211 + t * (18 + (i % 37))) % period) - 40;
-    const x = ((i * 421 + t * (6 + (i % 12)) + 14 * Math.sin(i + t * 0.8)) % (W + 60)) - 30;
-    ctx.fillStyle = ash ? '#ffd093ba' : '#faf7ebaa';
+    const windDrift = wind * t * 380;
+    const rawX = (i * 421 + windDrift + t * (6 + (i % 12)) + 14 * Math.sin(i + t * 0.8)) % (W + 60);
+    const x = (rawX < 0 ? rawX + W + 60 : rawX) - 30;
+    const floatUp = ash || (id === 2 && state.eclipseActive);
+    ctx.fillStyle = ash ? '#ffd093ba' : id === 2 && state.eclipseActive ? '#ff9eb5bb' : '#faf7ebaa';
     ctx.beginPath();
-    ctx.ellipse(x, ash ? H - y : y, 0.7 + (i % 3) * 0.45, ash ? 2.6 : 1 + (i % 3) * 0.43, 0.4, 0, Math.PI * 2);
+    ctx.ellipse(x, floatUp ? H - y : y, 0.7 + (i % 3) * 0.45, ash ? 2.6 : 1 + (i % 3) * 0.43, wind ? -wind * 0.9 : 0.4, 0, Math.PI * 2);
     ctx.fill();
   }
   ctx.restore();
@@ -1065,90 +1109,235 @@ export function drawBots(p) {
 export function drawCratesAndProjectiles() {
   const t = state.globalTime;
 
+  // 1. 空投降落前落点金色信标光柱预警（鼓励双方提前飞往落点抢夺神装！）
+  for (const b of state.crateBeacons) {
+    const bx = gridToScreenX(b.x);
+    const by = gridToScreenY(b.targetY);
+    const prog = 1 - Math.max(0, b.timer / (b.duration || 1.2));
+    const col = b.kind?.color || '#ffd54f';
+    ctx.save();
+    ctx.translate(bx, by);
+    const grad = ctx.createLinearGradient(0, 0, 0, -420);
+    grad.addColorStop(0, col + '88');
+    grad.addColorStop(1, col + '00');
+    ctx.fillStyle = grad;
+    const w = 22 * (1 - prog * 0.45);
+    ctx.fillRect(-w, -420, w * 2, 420);
+
+    ctx.strokeStyle = col;
+    ctx.lineWidth = 2.6;
+    ctx.setLineDash([8, 6]);
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(0, -420);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    ctx.beginPath();
+    ctx.ellipse(0, -2, 26 * (1.2 - prog * 0.4), 7, 0, 0, Math.PI * 2);
+    ctx.stroke();
+
+    frame(-42, -96 - Math.sin(t * 10) * 5, 84, 24, '#1b222ee8', col, 2);
+    inkText(b.kind?.badge || '⚡神装空投', 0, -84 - Math.sin(t * 10) * 5, 12, '#fff');
+    ctx.restore();
+  }
+
+  // 2. 降落伞神装补给箱
   for (const c of state.crates) {
     const cx = gridToScreenX(c.x);
     const cy = gridToScreenY(c.y);
     ctx.save();
     ctx.translate(cx, cy);
-    const sway = c.landed ? 0 : Math.sin(t * 4.2 + c.swaySeed) * 0.14;
+    const sway = c.landed ? 0 : Math.sin(t * 4.5 + c.swaySeed) * 0.14;
     ctx.rotate(sway);
 
+    // 冲天彩色品质光柱
     ctx.save();
-    ctx.globalAlpha = 0.18 + 0.1 * Math.sin(t * 8);
-    ctx.fillStyle = c.color;
-    ctx.fillRect(-10, -130, 20, 130);
+    const beam = ctx.createLinearGradient(0, 0, 0, -175);
+    beam.addColorStop(0, c.color + '66');
+    beam.addColorStop(1, c.color + '00');
+    ctx.fillStyle = beam;
+    ctx.fillRect(-15, -175, 30, 175);
     ctx.restore();
 
     if (!c.landed) {
       ctx.strokeStyle = INK;
       ctx.lineWidth = 1.6;
-      for (const sx of [-24, -8, 8, 24]) {
+      for (const sx of [-26, -9, 9, 26]) {
         ctx.beginPath();
-        ctx.moveTo(sx, -54);
-        ctx.lineTo(sx * 0.45, -30);
+        ctx.moveTo(sx, -56);
+        ctx.lineTo(sx * 0.45, -32);
         ctx.stroke();
       }
       ctx.fillStyle = c.color;
       ctx.lineWidth = 2.4;
       ctx.beginPath();
-      ctx.arc(0, -54, 26, Math.PI, Math.PI * 2);
+      ctx.arc(0, -56, 28, Math.PI, Math.PI * 2);
       ctx.closePath();
       ctx.fill();
       ctx.stroke();
     }
 
-    frame(-15, -30, 30, 30, '#e8cfa6', INK, 2.6);
-    frame(-11, -26, 22, 22, c.color, INK, 1.8);
-    const icon = c.id === 'rocket' ? '🚀' : c.id === 'boots' ? '⚡' : c.id === 'sticky' ? '💣' : '🛡️';
-    inkText(icon, 0, -14, 15, '#fff');
+    ctx.shadowColor = c.color;
+    ctx.shadowBlur = 12;
+    frame(-17, -34, 34, 34, '#232a36', c.color, 2.8);
+    ctx.shadowBlur = 0;
+    frame(-12, -29, 24, 24, c.color, INK, 1.8);
+    const icon =
+      c.id === 'laser'
+        ? '⚡'
+        : c.id === 'smg'
+          ? '🔫'
+          : c.id === 'hyperSpeed'
+            ? '👟'
+            : c.id === 'airstrike'
+              ? '💣'
+              : '🚀';
+    inkText(icon, 0, -17, 16, '#fff');
+    if (c.landed) {
+      inkText(c.badge || '', 0, -44, 11.5, '#fff8dc');
+    }
     ctx.restore();
   }
 
+  // 3. 暴风冲锋枪高频火舌曳光弹
+  for (const bl of state.bullets) {
+    const x1 = gridToScreenX(bl.x);
+    const y1 = gridToScreenY(bl.y);
+    const ang = Math.atan2(-bl.vy, bl.vx);
+    ctx.save();
+    ctx.translate(x1, y1);
+    ctx.rotate(ang);
+    ctx.shadowColor = '#ffae00';
+    ctx.shadowBlur = 10;
+    ctx.strokeStyle = '#ff9d1c';
+    ctx.lineWidth = 6.5;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-34, 0);
+    ctx.lineTo(8, 0);
+    ctx.stroke();
+    ctx.strokeStyle = '#fffde6';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(-18, 0);
+    ctx.lineTo(10, 0);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // 4. 三联装重型毁灭火箭弹
   for (const pr of state.projectiles) {
     const px = gridToScreenX(pr.x);
     const py = gridToScreenY(pr.y);
     ctx.save();
     ctx.translate(px, py);
     ctx.rotate(Math.atan2(-pr.vy, pr.vx));
+    ctx.shadowColor = '#ff6a1a';
+    ctx.shadowBlur = 10;
     ctx.fillStyle = '#ff9a38';
     ctx.beginPath();
-    ctx.moveTo(-14, -6);
-    ctx.lineTo(-34 - Math.sin(t * 60) * 8, 0);
-    ctx.lineTo(-14, 6);
+    ctx.moveTo(-16, -7);
+    ctx.lineTo(-42 - Math.sin(t * 65) * 10, 0);
+    ctx.lineTo(-16, 7);
     ctx.closePath();
     ctx.fill();
-    frame(-14, -6, 22, 12, '#3c4654', INK, 2);
-    ctx.fillStyle = '#ff5738';
+    frame(-16, -7, 25, 14, '#353e4c', INK, 2.2);
+    ctx.fillStyle = '#ff4726';
     ctx.strokeStyle = INK;
     ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.moveTo(8, -7);
-    ctx.lineTo(20, 0);
-    ctx.lineTo(8, 7);
+    ctx.moveTo(9, -8);
+    ctx.lineTo(23, 0);
+    ctx.lineTo(9, 8);
     ctx.closePath();
     ctx.fill();
     ctx.stroke();
     ctx.restore();
   }
 
-  for (const sb of state.stickyBombs) {
-    const bx = gridToScreenX(sb.x);
-    const by = gridToScreenY(sb.y);
-    const flash = Math.sin(t * Math.max(12, (3 - sb.timer) * 24)) > 0;
+  // 5. 天降爆爆毁灭空袭炸弹 & 火山熔岩火球（带高空红外激光锁定线 + 地面闪烁轰炸圈 + 巨型炸弹外观）
+  for (const b of state.airstrikeBombs) {
+    const bx = gridToScreenX(b.x);
+    const by = gridToScreenY(b.y);
+    const ty = gridToScreenY(b.targetY);
+
+    // 地面预警靶圈 + 从炸弹直连落点的红外锁定激光线
+    ctx.save();
+    const warnCol = b.isLava ? 'rgba(255, 118, 38, 0.85)' : 'rgba(255, 46, 76, 0.9)';
+    if (!b.landed) {
+      ctx.strokeStyle = b.isLava ? 'rgba(255, 140, 56, 0.45)' : 'rgba(255, 58, 88, 0.62)';
+      ctx.lineWidth = 2.4;
+      ctx.setLineDash([10, 8]);
+      ctx.beginPath();
+      ctx.moveTo(bx, by);
+      ctx.lineTo(bx, ty);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    const pulseR = 32 + Math.sin(t * 20 + b.x) * 6;
+    ctx.fillStyle = b.isLava ? 'rgba(255, 102, 26, 0.18)' : 'rgba(255, 38, 68, 0.22)';
+    ctx.beginPath();
+    ctx.ellipse(bx, ty - 2, pulseR, 9, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = warnCol;
+    ctx.lineWidth = 3;
+    ctx.stroke();
+    ctx.restore();
+
     ctx.save();
     ctx.translate(bx, by);
-    ctx.fillStyle = flash ? '#ff4638' : '#2e333d';
-    ctx.strokeStyle = INK;
-    ctx.lineWidth = 2.5;
-    ctx.beginPath();
-    ctx.arc(0, 0, 11, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-    ctx.strokeStyle = '#ffd54f';
-    ctx.lineWidth = 2.2;
-    ctx.beginPath();
-    ctx.arc(0, 0, 16, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.max(0, sb.timer / 2.4));
-    ctx.stroke();
+    if (b.isLava) {
+      // 炽热火山熔岩火球
+      ctx.fillStyle = 'rgba(255, 92, 22, 0.36)';
+      ctx.beginPath();
+      ctx.arc(0, -6, 26, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#ff6a1a';
+      ctx.beginPath();
+      ctx.moveTo(-18, 0);
+      ctx.lineTo(0, -48 - Math.sin(t * 45) * 8);
+      ctx.lineTo(18, 0);
+      ctx.arc(0, 0, 18, 0, Math.PI);
+      ctx.fill();
+      ctx.fillStyle = '#fff3a8';
+      ctx.beginPath();
+      ctx.arc(0, 0, 10, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      // 醒目大号爆爆空袭机器人炸弹 + 尾焰/小伞
+      const flash = Math.sin(t * (b.landed ? 38 : 18)) > 0;
+      if (!b.landed) {
+        ctx.fillStyle = '#ff6242';
+        ctx.beginPath();
+        ctx.moveTo(-11, -34);
+        ctx.lineTo(0, -64 - Math.sin(t * 50) * 9);
+        ctx.lineTo(11, -34);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.fillStyle = flash ? 'rgba(255, 48, 78, 0.38)' : 'rgba(255, 160, 48, 0.22)';
+      ctx.beginPath();
+      ctx.arc(0, -18, 30, 0, Math.PI * 2);
+      ctx.fill();
+
+      frame(-20, -34, 40, 28, flash ? '#ff2e4c' : '#262c38', INK, 3);
+      frame(-15, -28, 30, 14, '#141820', flash ? '#ffe770' : '#ff5268', 1.8);
+      ctx.fillStyle = flash ? '#fff699' : '#ff4d68';
+      ctx.fillRect(-10, -25, 7, 8);
+      ctx.fillRect(3, -25, 7, 8);
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(0, -34);
+      ctx.lineTo(0, -47);
+      ctx.stroke();
+      ctx.fillStyle = flash ? '#ffee58' : '#ff2e4c';
+      ctx.beginPath();
+      ctx.arc(0, -49, 6.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
     ctx.restore();
   }
 }
